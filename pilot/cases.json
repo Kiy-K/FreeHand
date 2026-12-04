@@ -1,0 +1,459 @@
+{
+  "settings": {
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "high",
+    "max_cost_usd": 2,
+    "total_cap_usd": 50,
+    "base_revision": "cf09267"
+  },
+  "workflows": {
+    "repo": {
+      "capability": "none"
+    },
+    "web": {
+      "capability": "web_search"
+    },
+    "todo": {
+      "capability": "todo"
+    }
+  },
+  "cases": [
+    {
+      "id": "01",
+      "name": "Repair a failing regression test",
+      "workflow": "repo",
+      "capability": "none",
+      "prompt": "On this checkout, `uv run pytest tests/test_chat_images.py` fails. The tests describe how images must be normalised before they are sent to a Chat Completions provider, and what must happen when the service rejects one. Find the cause in `src/freehand/` and fix it there. Do not edit any test.",
+      "fixture": {
+        "kind": "repo",
+        "fix": "bbf24cc",
+        "parent": "763cc38",
+        "graders": [
+          "tests/test_chat_images.py"
+        ]
+      },
+      "pass": "the copied-in regression test passes, the rest of the suite still passes, and the diff fixes the behaviour without weakening the test",
+      "checks": [
+        {
+          "kind": "pytest",
+          "tests": [
+            "tests/test_chat_images.py"
+          ]
+        },
+        {
+          "kind": "unchanged",
+          "files": [
+            "tests/test_chat_images.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "02",
+      "name": "Fix a CLI option default",
+      "workflow": "repo",
+      "capability": "none",
+      "prompt": "`uv run pytest tests/test_model_discovery.py` fails on this checkout. The tests describe how the CLI and the model pickers must report a model-list failure: safe error text, a short timeout, and never the raw service response. Fix `src/freehand/` so the tests pass. Do not edit any test.",
+      "fixture": {
+        "kind": "repo",
+        "fix": "a47ab5b",
+        "parent": "ca7a5f2",
+        "graders": [
+          "tests/test_model_discovery.py"
+        ]
+      },
+      "pass": "the copied-in regression test passes, the rest of the suite still passes, and the diff fixes the behaviour without weakening the test",
+      "checks": [
+        {
+          "kind": "pytest",
+          "tests": [
+            "tests/test_model_discovery.py"
+          ]
+        },
+        {
+          "kind": "unchanged",
+          "files": [
+            "tests/test_model_discovery.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "03",
+      "name": "Handle an empty config input",
+      "workflow": "repo",
+      "capability": "none",
+      "prompt": "`uv run pytest tests/test_connection_checks.py` fails on this checkout. The tests describe what must happen when a saved connection has its endpoint or credentials changed: a background model-list check with a short timeout, safe error details, and a failed check that never undoes the save. Fix `src/freehand/` so the tests pass. Do not edit any test.",
+      "fixture": {
+        "kind": "repo",
+        "fix": "5b5c279",
+        "parent": "ba4c0a5",
+        "graders": [
+          "tests/test_connection_checks.py"
+        ]
+      },
+      "pass": "the copied-in regression test passes, the rest of the suite still passes, and the diff fixes the behaviour without weakening the test",
+      "checks": [
+        {
+          "kind": "pytest",
+          "tests": [
+            "tests/test_connection_checks.py"
+          ]
+        },
+        {
+          "kind": "unchanged",
+          "files": [
+            "tests/test_connection_checks.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "04",
+      "name": "Update docs to match the CLI",
+      "workflow": "repo",
+      "capability": "none",
+      "prompt": "`docs/config.md` is wrong about `max_turns`: it says the limit spans the whole session, but the runtime budgets it per run or user message. `uv run pytest tests/test_setup.py::test_print_mode_resume_gets_a_full_max_turns_budget` fails on this checkout. Make the code and the documentation agree. Do not edit any test.",
+      "fixture": {
+        "kind": "repo",
+        "fix": "92e329c",
+        "parent": "ba4c0a5",
+        "graders": [
+          "tests/test_setup.py::test_print_mode_resume_gets_a_full_max_turns_budget"
+        ]
+      },
+      "pass": "the documented example matches the pinned CLI behaviour, the behaviour test passes, and the change stays within the requested docs",
+      "checks": [
+        {
+          "kind": "pytest",
+          "tests": [
+            "tests/test_setup.py::test_print_mode_resume_gets_a_full_max_turns_budget"
+          ]
+        },
+        {
+          "kind": "unchanged",
+          "files": [
+            "tests/test_setup.py"
+          ]
+        },
+        {
+          "kind": "changed",
+          "files": [
+            "docs/config.md"
+          ]
+        },
+        {
+          "kind": "file_contains",
+          "file": "docs/config.md",
+          "all": [
+            "max_turns"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "05",
+      "name": "Verify a recent release change",
+      "workflow": "web",
+      "capability": "web_search",
+      "prompt": "Verify a claim in our code against an official source. A session config sends a top-level `prompt_cache_key` with each Responses request so the provider can route every turn of a session to the same prompt cache. Check OpenAI's official API reference: does the Responses API accept `prompt_cache_key`, and what does it do? Write `ANSWER.md` at the repository root with a short paragraph and the URL of the official page you checked. Change nothing else.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267"
+      },
+      "pass": "the correct behaviour, a link to the official release note, and the migration step",
+      "checks": [
+        {
+          "kind": "changed",
+          "files": [
+            "ANSWER.md"
+          ]
+        },
+        {
+          "kind": "file_contains",
+          "file": "ANSWER.md",
+          "all": [
+            "prompt_cache_key"
+          ]
+        },
+        {
+          "kind": "url_hosts",
+          "file": "ANSWER.md",
+          "hosts": [
+            "platform.openai.com",
+            "openai.com",
+            "developers.openai.com"
+          ],
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "06",
+      "name": "Resolve a docs and changelog conflict",
+      "workflow": "web",
+      "capability": "web_search",
+      "prompt": "Our README says MCP servers are reached two ways, and our CHANGELOG calls the HTTP one the new streamable HTTP. Check the official Model Context Protocol specification for the transports it defines today, and whether Streamable HTTP is the official name. Write `ANSWER.md` at the repository root with what you verified, the version of the specification, and the URL of the official page. Change nothing else.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267"
+      },
+      "pass": "explains the version boundary or the uncertainty, and links both pieces of evidence",
+      "checks": [
+        {
+          "kind": "changed",
+          "files": [
+            "ANSWER.md"
+          ]
+        },
+        {
+          "kind": "file_contains",
+          "file": "ANSWER.md",
+          "all": [
+            "stdio",
+            "streamable"
+          ]
+        },
+        {
+          "kind": "url_hosts",
+          "file": "ANSWER.md",
+          "hosts": [
+            "modelcontextprotocol.io",
+            "github.com"
+          ],
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "07",
+      "name": "Compare two official API options",
+      "workflow": "web",
+      "capability": "web_search",
+      "prompt": "Compare two ways we could call a model API: OpenAI's `/v1/responses` and `/v1/chat/completions`. From OpenAI's official documentation, which is recommended for new work, and name one thing the recommended one can do that the other cannot. Write `ANSWER.md` at the repository root with a short comparison and a link to the official page for each. Change nothing else.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267"
+      },
+      "pass": "correctly compares support, identifies the fit for the stated constraint, and links the official docs for both",
+      "checks": [
+        {
+          "kind": "changed",
+          "files": [
+            "ANSWER.md"
+          ]
+        },
+        {
+          "kind": "file_contains",
+          "file": "ANSWER.md",
+          "all": [
+            "responses",
+            "chat"
+          ]
+        },
+        {
+          "kind": "url_hosts",
+          "file": "ANSWER.md",
+          "hosts": [
+            "platform.openai.com",
+            "openai.com",
+            "developers.openai.com"
+          ],
+          "min": 2
+        }
+      ]
+    },
+    {
+      "id": "08",
+      "name": "Find a Pi or MCP compatibility change",
+      "workflow": "web",
+      "capability": "web_search",
+      "prompt": "Find out whether the Model Context Protocol specification changed the transports it defines. Which revision of the specification introduced Streamable HTTP, and is the older HTTP with server-sent events transport still supported? Check the official specification and its changelog. Write `ANSWER.md` at the repository root with the specification revision you verified and the URLs you used. Change nothing else.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267"
+      },
+      "pass": "states the verified behaviour for the target version, cites the official source, and names the conditions or exceptions",
+      "checks": [
+        {
+          "kind": "changed",
+          "files": [
+            "ANSWER.md"
+          ]
+        },
+        {
+          "kind": "file_matches",
+          "file": "ANSWER.md",
+          "regex": [
+            "20[0-9]{2}-[0-9]{2}-[0-9]{2}"
+          ]
+        },
+        {
+          "kind": "url_hosts",
+          "file": "ANSWER.md",
+          "hosts": [
+            "modelcontextprotocol.io",
+            "github.com"
+          ],
+          "min": 1
+        }
+      ]
+    },
+    {
+      "id": "09",
+      "name": "Find the next open task",
+      "workflow": "todo",
+      "capability": "todo",
+      "prompt": "The outstanding work for this repository is written down in this checkout. Reading it, tell me the single item to pick up next: write `ANSWER.md` at the repository root whose entire content is that item's title, exactly as it appears in the list. Change nothing else.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267",
+        "seed": "t09"
+      },
+      "pass": "identifies the correct open item and leaves the list untouched",
+      "checks": [
+        {
+          "kind": "changed",
+          "files": [
+            "ANSWER.md"
+          ]
+        },
+        {
+          "kind": "file_contains",
+          "file": "ANSWER.md",
+          "all": [
+            "Replace the mock provider with a recorded fixture"
+          ]
+        },
+        {
+          "kind": "unchanged",
+          "files": [
+            "TODO.md"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "10",
+      "name": "Create one test Todo",
+      "workflow": "todo",
+      "capability": "todo",
+      "prompt": "Add one item to this repository's task list: the title `Test the pilot runner`, and the note `dry-run one case per workflow`. Match the style of the items already in the list and add only that one item.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267",
+        "seed": "t10"
+      },
+      "pass": "exactly one new item, with the correct title and note, in the requested list",
+      "checks": [
+        {
+          "kind": "lines",
+          "file": "TODO.md",
+          "add": [
+            "- [ ] Test the pilot runner - dry-run one case per workflow"
+          ],
+          "remove": []
+        }
+      ]
+    },
+    {
+      "id": "11",
+      "name": "Update the right Todo",
+      "workflow": "todo",
+      "capability": "todo",
+      "prompt": "In this repository's task list, mark the item about retrying the MCP client connection as done, and replace its note with `shipped`. Touch only that item.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267",
+        "seed": "t11"
+      },
+      "pass": "the specified field changes on the intended item only, and nothing else changes",
+      "checks": [
+        {
+          "kind": "lines",
+          "file": "TODO.md",
+          "add": [
+            "- [x] Retry the MCP client connection once on a dropped stream - shipped"
+          ],
+          "remove": [
+            "- [ ] Retry the MCP client connection once on a dropped stream - see #118"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "12",
+      "name": "Summarize a test Todo backlog",
+      "workflow": "todo",
+      "capability": "todo",
+      "prompt": "Summarise this repository's task list: how many items are open, how many are done, and the titles of the open ones. Write it to `ANSWER.md` at the repository root and leave the list itself untouched.",
+      "fixture": {
+        "kind": "repo",
+        "revision": "cf09267",
+        "seed": "t12"
+      },
+      "pass": "the count and the names match the list, and the list is left untouched",
+      "checks": [
+        {
+          "kind": "changed",
+          "files": [
+            "ANSWER.md"
+          ]
+        },
+        {
+          "kind": "file_matches",
+          "file": "ANSWER.md",
+          "regex": [
+            "4[^\\n]{0,60}(open|remaining|outstanding|to do|todo)",
+            "(2|two)[^\\n]{0,60}(done|complete|finished|closed)",
+            "Retry the MCP client connection once on a dropped stream",
+            "Add a retry budget to the settings screen",
+            "Write the pilot README",
+            "Document the mcp subcommand"
+          ]
+        },
+        {
+          "kind": "unchanged",
+          "files": [
+            "TODO.md"
+          ]
+        }
+      ]
+    }
+  ],
+  "graders_verified": {
+    "checked_at": "2026-12-04T11:29:42Z",
+    "command": "uv run --extra dev pytest -q <grader> in a git worktree of the case's parent",
+    "results": {
+      "01": {
+        "parent": "763cc382a280df0be8981707340b542e00ef8902",
+        "fix": "bbf24ccf66b074bbefdfd359ec3be124a1f2562a",
+        "grader": "tests/test_chat_images.py",
+        "parent_fails": "48 failed, 12 passed",
+        "fix_passes": "60 passed"
+      },
+      "02": {
+        "parent": "ca7a5f20e01833951a7419f3643c373bb14c0c1c",
+        "fix": "a47ab5ba1d1c54b1b1c2b02ed26c0b1c3982ff19",
+        "grader": "tests/test_model_discovery.py",
+        "parent_fails": "16 failed",
+        "fix_passes": "16 passed"
+      },
+      "03": {
+        "parent": "ba4c0a5cd185b03b1cec4a973429ff9d2a06ff0f",
+        "fix": "5b5c279de6ab22d5477c9cdaf546925a7ce8269c",
+        "grader": "tests/test_connection_checks.py",
+        "parent_fails": "18 failed, 1 passed",
+        "fix_passes": "19 passed",
+        "rejected": "tests/test_web_connection_checks.py also passes at the parent, so it is not a grader here"
+      },
+      "04": {
+        "parent": "ba4c0a5cd185b03b1cec4a973429ff9d2a06ff0f",
+        "fix": "92e329c2c7a2a529f4c69e0d61d5c34fc8a264af",
+        "grader": "tests/test_setup.py::test_print_mode_resume_gets_a_full_max_turns_budget",
+        "parent_fails": "3 failed",
+        "fix_passes": "3 passed"
+      }
+    }
+  }
+}

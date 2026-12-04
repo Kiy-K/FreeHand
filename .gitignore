@@ -9,6 +9,9 @@ dist/
 node_modules/
 .DS_Store
 
+# pilot run artifacts (events, meta, baselines, transcripts)
+pilot/runs/
+
 # secrets and local tool state
 .env
 .env.*

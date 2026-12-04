@@ -1,0 +1,7 @@
+{
+ "mcp_servers": {
+  "context": {
+   "url": "https://mcp.context.dev/mcp"
+  }
+ }
+}
