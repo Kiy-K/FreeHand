@@ -1,0 +1,56 @@
+pilot/homes/A/config.json
+  s_3a540de3c0809b::t_689259710518ea 1-7
+.gitignore
+  s_3a540de3c0809b::t_20e735860cc7ba 12-14
+pilot/fixtures/todo/t12.md
+  s_3a540de3c0809b::t_5e1f7a9267eb21 1-8
+pilot/fixtures/todo/t10.md
+  s_3a540de3c0809b::t_5e1f7a9267eb21 1-5
+pilot/run.py
+  s_3a540de3c0809b::t_d17d1edd14b994 1-74,76-84,86-116,118-164,166-185,187-206,208-256,258-273
+  s_3a540de3c0809b::t_95a20a09569e80 165,207
+  s_3a540de3c0809b::t_4d9a91e3fb1f27 75
+  s_3a540de3c0809b::t_70bbbb2fb67d4c 117,186
+  s_3a540de3c0809b::t_20e735860cc7ba 85
+  s_3a540de3c0809b::t_8073d411c7f363 257
+tests/test_pilot.py
+  s_3a540de3c0809b::t_cff4a68b162dfe 1-20,22-64,66-293
+  s_3a540de3c0809b::t_b21ebfba2967d0 21,65
+pilot/fixtures/todo/t09.md
+  s_3a540de3c0809b::t_5e1f7a9267eb21 1-9
+pilot/homes/B/skills/capabilities/SKILL.md
+  s_3a540de3c0809b::t_689259710518ea 1-6
+pilot/fixtures/todo/t11.md
+  s_3a540de3c0809b::t_5e1f7a9267eb21 1-6
+pilot/cases.json
+  s_3a540de3c0809b::t_1be8971a8fcfa1 1-403,405,409-422,459
+  s_3a540de3c0809b::t_5e1f7a9267eb21 404,406-408
+  s_3a540de3c0809b::t_95b1fb2af31ff4 423-458
+pilot/score.py
+  s_3a540de3c0809b::t_3ddfefabecf706 1-147,150-235,237-255,257-314
+  s_3a540de3c0809b::t_2ea6c241540ef6 148-149,236,256
+pilot/homes/B/config.json
+  s_3a540de3c0809b::t_689259710518ea 1-7
+pilot/PLAN.md
+  s_3a540de3c0809b::t_7274e832727a11 1-144
+pilot/README.md
+  s_3a540de3c0809b::t_295be3f76a9a54 1-98
+pilot/vm/bootstrap.sh
+  s_3a540de3c0809b::t_60518093cc4e0a 1-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4808478f30bc73a1c351678d7cc030bd41c47828",
+  "prompts": {},
+  "sessions": {
+    "s_3a540de3c0809b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a240b5-f7d4-74bb-8373-760920ff3ebe",
+        "model": "auto"
+      },
+      "human_author": "Kiy-K <tannguyenkhoitruong@gmail.com>"
+    }
+  }
+}
