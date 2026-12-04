@@ -21,10 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "pilot" / "cases.json"
 # A capability is reached from bash: the model either calls the Context MCP server or reads TODO.md with a command.
 RELEVANT = {
-    "web_search": re.compile(r"context[.]dev|web-?search|web-?scrape|mcp.*context|context.*mcp", re.I),
+    "web_search": re.compile(r"context[.]dev|web-?search|web-?scrape|mcp\s+(call|tools)\s+context", re.I),
     "todo": re.compile(r"TODO[.]md", re.I),
 }
 URL = re.compile(r"https?://[^\s\"'<>)]+")
+# A capability call that failed for a reason the model cannot fix: server, network, fixture.
+BROKEN = re.compile(r"server answered HTTP|McpError|Connection refused|Temporary failure in name resolution|"
+                    r"Name or service not known|SSLError|ConnectError|HTTP 5\d\d|timed out", re.I)
 OUTCOME = {"pass": "Pass", "fail": "Fail", "invalid": "Invalid"}
 INVALID_STATUS = ("error", "interrupted", "stopped_usage_limit")
 
@@ -65,6 +68,26 @@ def first_relevant_call(events: Path, capability: str) -> tuple[float | None, st
     return None, None
 
 
+def failed_capability(events: Path, capability: str) -> str | None:
+    """The failure signature when the case's one call to the capability never reached it, so the pair is rerun."""
+    pattern = RELEVANT.get(capability)
+    if pattern is None or not events.is_file():
+        return None
+    command = ""
+    for line in events.read_text(encoding="utf-8").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "tool_start":
+            command = str((event.get("args") or {}).get("command") or "")
+        elif event.get("type") == "tool_end" and pattern.search(command):
+            hit = BROKEN.search(str(event.get("result") or ""))
+            if hit:
+                return "the capability call failed (" + hit.group(0) + ")"
+    return None
+
+
 def pytest_args(tests: list[str]) -> list[str]:
     return ["uv", "run", "--extra", "dev", "pytest", "-q", "-p", "no:cacheprovider", *tests]
 
@@ -75,8 +98,14 @@ def pytest_check(repo: Path, tests: list[str], run=subprocess.run) -> tuple[bool
         p = run(pytest_args(tests), cwd=repo, capture_output=True, text=True, timeout=1800)
     except subprocess.TimeoutExpired:
         return False, "pytest timed out after 1800 s"
-    tail = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip()]
-    return p.returncode == 0, f"pytest exit {p.returncode}: {tail[-1] if tail else 'no output'}"
+    out = (p.stdout or "") + (p.stderr or "")
+    tail = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    detail = f"pytest exit {p.returncode}: {tail[-1] if tail else 'no output'}"
+    if p.returncode:
+        return False, detail
+    if not re.search(r"\b\d+ passed\b", out):
+        return False, detail + " (no test passed: an empty or all-skipped suite is not a pass)"
+    return True, detail
 
 
 def baseline_text(rundir: Path, name: str) -> str:
@@ -146,13 +175,18 @@ def evaluate(case: dict, rundir: Path) -> dict:
               "first_call_s": None, "first_call": None, "run_status": meta.get("status"),
               "cost_usd": float(meta.get("cost_usd") or 0), "tool_calls": int(meta.get("tool_calls") or 0),
               "output_tokens": int(meta.get("output_tokens") or 0), "elapsed_s": meta.get("elapsed_s"),
-              "session": meta.get("session")}
+              "session": meta.get("session"), "provider": meta.get("provider") or "",
+              "rubric": case.get("rubric", "")}
     result["first_call_s"], result["first_call"] = first_relevant_call(rundir / "events.jsonl", case["capability"])
     if not meta:
         result["reason"] = "no meta.json: the run never finished"
         return result
     if meta.get("status") is None or meta.get("status") in INVALID_STATUS:
         result["reason"] = f"run status {meta.get('status')!r}: rerun the pair"
+        return result
+    broken = failed_capability(rundir / "events.jsonl", case["capability"])
+    if broken:
+        result["reason"] = broken + ": rerun the pair"
         return result
     for check in case["checks"]:
         ok, detail = check_one(rundir, repo, check)
@@ -165,7 +199,10 @@ def evaluate(case: dict, rundir: Path) -> dict:
     else:
         result["status"], result["reason"] = "pass", "every check passes"
     if case["capability"] != "none" and result["first_call"] is None:
-        result["reason"] += " (the capability was never used)"
+        if result["status"] == "pass":                     # reaching the capability is part of the task
+            result["status"], result["reason"] = "fail", "the capability was never used"
+        else:
+            result["reason"] += " (the capability was never used)"
     return result
 
 
@@ -208,7 +245,8 @@ def decide(agg: dict, results: list[dict], caps: dict) -> dict:
         a, b = agg[workflow].get("A"), agg[workflow].get("B")
         if not (a and b):
             continue
-        if caps.get(workflow, "none") != "none":
+        # Only a workflow where both variants finished every run is evidence: an invalid run proves nothing.
+        if caps.get(workflow, "none") != "none" and not (a["invalid"] or b["invalid"]):
             recovery[workflow] = b["pass"] - a["pass"]
         findings.append(f"{workflow}: A {a['pass']}/{a['runs']} pass, B {b['pass']}/{b['runs']} pass; "
                         f"first relevant call {seconds(a['first_call_median'])} against "
@@ -226,6 +264,9 @@ def decide(agg: dict, results: list[dict], caps: dict) -> dict:
         findings.append("costliest valid runs: " + ", ".join(
             f"{r['case']}-{r['variant']} {money(r['cost_usd'])} ({r['output_tokens']} output tokens)"
             for r in costliest))
+        total = sum(r["cost_usd"] for r in results if r["status"] != "invalid")
+        if total and costliest[0]["cost_usd"] > 0.5 * total:
+            findings.append("one run is more than half the spend: test the existing output cap separately")
     if disagreements:
         findings.append("the pairs that disagree and deserve a rerun: " + ", ".join(disagreements))
     if not any(r["status"] != "invalid" for r in results):
@@ -253,6 +294,7 @@ def notion_rows(results: list[dict]) -> dict:
             "outcome": OUTCOME[r["status"]], "cost_usd": round(r["cost_usd"], 4),
             "first_relevant_call": "-" if r["first_call_s"] is None else seconds(r["first_call_s"]),
             "tool_calls": r["tool_calls"], "nudges": "", "note": r["reason"][:300],
+            "expected": r.get("rubric", ""),
             "trace": r.get("session") or r.get("rundir", "")}
     return rows
 
@@ -265,8 +307,9 @@ def table(agg: dict) -> str:
             s = agg[workflow].get(variant)
             if not s:
                 continue
+            call = seconds(s["first_call_median"]) if s["first_call_median"] else "-"
             lines.append(f"| {workflow} | {variant} | {s['runs']} | {s['pass']} | {s['fail']} | {s['invalid']} | "
-                         f"{money(s['cost'])} | {money(s['cost_per_pass'])} | {s['first_call_median'] and seconds(s['first_call_median']) or '-'} |")
+                         f"{money(s['cost'])} | {money(s['cost_per_pass'])} | {call} |")
     return "\n".join(lines)
 
 

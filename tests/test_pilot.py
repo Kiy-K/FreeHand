@@ -15,6 +15,9 @@ import pytest
 
 PILOT = Path(__file__).resolve().parents[1] / "pilot"
 
+if not (PILOT / "run.py").is_file():      # the sdist ships the tests but not the pilot harness
+    pytest.skip("the pilot harness is not shipped here", allow_module_level=True)
+
 
 def load(name):
     spec = importlib.util.spec_from_file_location("pilot_" + name, PILOT / (name + ".py"))
@@ -105,9 +108,11 @@ def test_result_of_returns_the_last_result_line_and_its_usage(tmp_path):
 
 def test_first_relevant_call_is_the_first_command_that_uses_the_capability(tmp_path):
     events = tmp_path / "events.jsonl"
-    events.write_text("\n".join([json.dumps({"type": "tool_start", "t": 1.0, "args": {"command": "sed -n 1,20p README.md"}}),
-                                 json.dumps({"type": "tool_start", "t": 7.5, "args": {"command": "cat TODO.md"}}),
-                                 json.dumps({"type": "tool_start", "t": 9.0, "args": {"command": "ls"}})]) + "\n")
+    def call(t, command):
+        return json.dumps({"type": "tool_start", "t": t, "args": {"command": command}})
+
+    events.write_text("\n".join([call(1.0, "sed -n 1,20p README.md"), call(7.5, "cat TODO.md"),
+                                 call(9.0, "ls")]) + "\n")
     assert score.first_relevant_call(events, "todo") == (7.5, "cat TODO.md")
     assert score.first_relevant_call(events, "web_search") == (None, None)
     assert score.first_relevant_call(events, "none") == (None, None)
@@ -195,10 +200,10 @@ def test_evaluate_fails_a_run_that_hit_the_cost_cap(tmp_path):
     assert got["status"] == "fail" and "cost cap" in got["reason"]
 
 
-def test_evaluate_flags_a_pass_that_never_used_the_capability(tmp_path):
+def test_evaluate_fails_a_run_that_never_used_the_capability(tmp_path):
     spec = case(checks=[{"kind": "changed", "files": ["ANSWER.md"]}])
     got = score.evaluate(spec, make_rundir(tmp_path, spec, after={"ANSWER.md": "x\n"}))
-    assert got["status"] == "pass" and "never used" in got["reason"]
+    assert got["status"] == "fail" and got["reason"] == "the capability was never used"
 
 
 @pytest.mark.parametrize("status", ["error", "interrupted", "stopped_usage_limit"])
@@ -291,3 +296,47 @@ def test_the_scorer_writes_its_verdict_into_the_run_root(tmp_path, monkeypatch, 
     assert json.loads((root / "notion.json").read_text())["rows"]["09"]["A"]["outcome"] == "Pass"
     assert json.loads((root / "decision.json").read_text())["recommendation"]
     assert "Recommendation:" in capsys.readouterr().out
+
+
+def test_pytest_check_rejects_an_all_skipped_suite(tmp_path):
+    class Skipped:
+        returncode = 0
+        stdout = "60 skipped in 0.18s\n"
+        stderr = ""
+
+    ok, detail = score.pytest_check(tmp_path, ["tests/x.py"], run=lambda cmd, **kw: Skipped())
+    assert not ok and "all-skipped" in detail
+
+
+def test_evaluate_marks_a_capability_call_that_could_not_connect_invalid(tmp_path):
+    spec = case(workflow="web", capability="web_search",
+                checks=[{"kind": "changed", "files": ["ANSWER.md"]}])
+    events = [{"type": "tool_start", "t": 1.0, "args": {"command": "freehand mcp call context web-search x"}},
+              {"type": "tool_end", "t": 2.0, "args": {"command": "freehand mcp call context web-search x"},
+               "result": "the server answered HTTP 503: Service Unavailable"}]
+    got = score.evaluate(spec, make_rundir(tmp_path, spec, after={"ANSWER.md": "x\n"}, events=events))
+    assert got["status"] == "invalid" and "rerun" in got["reason"]
+
+
+def test_a_capability_call_that_worked_is_not_read_as_an_outage(tmp_path):
+    spec = case(checks=[{"kind": "changed", "files": ["ANSWER.md"]}])
+    events = [{"type": "tool_start", "t": 1.0, "args": {"command": "cat TODO.md"}},
+              {"type": "tool_end", "t": 2.0, "args": {"command": "cat TODO.md"}, "result": "- [ ] a\n"}]
+    got = score.evaluate(spec, make_rundir(tmp_path, spec, after={"ANSWER.md": "x\n"}, events=events))
+    assert got["status"] == "pass"
+
+
+def test_the_two_homes_differ_only_by_the_hint():
+    a, b = run.HOMES / "A", run.HOMES / "B"
+    in_a = {p.relative_to(a) for p in a.rglob("*") if p.is_file()}
+    in_b = {p.relative_to(b) for p in b.rglob("*") if p.is_file()}
+    hint = Path("skills") / "capabilities" / "SKILL.md"
+    assert in_a and in_b == in_a | {hint}
+    for name in sorted(in_a):
+        assert (b / name).read_bytes() == (a / name).read_bytes(), name
+
+
+def test_every_web_case_carries_the_answer_it_is_judged_against():
+    cases = json.loads((PILOT / "cases.json").read_text(encoding="utf-8"))["cases"]
+    web = [c for c in cases if c["workflow"] == "web"]
+    assert web and all(len(c.get("rubric", "")) > 80 for c in web)

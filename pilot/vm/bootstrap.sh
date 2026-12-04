@@ -11,7 +11,7 @@
 # survives it. The pilot signs in inside the sandbox; no credential is written into the repository.
 set -euo pipefail
 
-REPO_URL=${REPO_URL:-https://github.com/microsoft/FreeHand}
+REPO_URL=${REPO_URL:-https://github.com/Kiy-K/FreeHand}
 REVISION=${REVISION:-main}
 
 command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git curl ca-certificates; }

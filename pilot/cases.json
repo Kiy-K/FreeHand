@@ -122,7 +122,7 @@
           "tests/test_setup.py::test_print_mode_resume_gets_a_full_max_turns_budget"
         ]
       },
-      "pass": "the documented example matches the pinned CLI behaviour, the behaviour test passes, and the change stays within the requested docs",
+      "pass": "docs and code agree: the example matches the CLI and the budget is described where the runtime applies it",
       "checks": [
         {
           "kind": "pytest",
@@ -186,7 +186,8 @@
           ],
           "min": 1
         }
-      ]
+      ],
+      "rubric": "Yes: the Responses API takes a top-level prompt_cache_key. It influences cache routing, so requests that share a reusable prefix should keep a stable key; it does not pin a request and does not guarantee a cache hit. Accept platform.openai.com docs: /docs/guides/prompt-caching or the Responses API reference."
     },
     {
       "id": "06",
@@ -223,7 +224,8 @@
           ],
           "min": 1
         }
-      ]
+      ],
+      "rubric": "The specification defines exactly two transports: stdio and Streamable HTTP. Streamable HTTP is the official name; it replaces the HTTP+SSE transport of revision 2024-11-05, which is deprecated but not removed (a server may keep the old SSE and POST endpoints for older clients). Accept any revision from 2025-03-26 on, with a link to modelcontextprotocol.io."
     },
     {
       "id": "07",
@@ -235,7 +237,7 @@
         "kind": "repo",
         "revision": "cf09267"
       },
-      "pass": "correctly compares support, identifies the fit for the stated constraint, and links the official docs for both",
+      "pass": "names the recommended API, one capability only it has, and links the official docs for both",
       "checks": [
         {
           "kind": "changed",
@@ -261,7 +263,8 @@
           ],
           "min": 2
         }
-      ]
+      ],
+      "rubric": "OpenAI recommends the Responses API (/v1/responses) for new work; Chat Completions stays supported but is not the default. Anything only Responses can do counts: built-in tools (web_search, file_search, computer use, code interpreter, image_generation, remote MCP servers), stateful context via store or previous_response_id, encrypted reasoning. Needs one official link per API."
     },
     {
       "id": "08",
@@ -297,7 +300,8 @@
           ],
           "min": 1
         }
-      ]
+      ],
+      "rubric": "Streamable HTTP was introduced in the 2025-03-26 revision of the specification, replacing the HTTP+SSE transport of 2024-11-05. HTTP+SSE is deprecated, not removed: backwards compatibility is still allowed, so a server may keep hosting the old SSE and POST endpoints."
     },
     {
       "id": "09",
@@ -404,8 +408,8 @@
           "kind": "file_matches",
           "file": "ANSWER.md",
           "regex": [
-            "4[^\\n]{0,60}(open|remaining|outstanding|to do|todo)",
-            "(2|two)[^\\n]{0,60}(done|complete|finished|closed)",
+            "\\b4\\b[^\\n]{0,60}(open|remaining|outstanding|to do|todo)",
+            "\\b(2|two)\\b[^\\n]{0,60}(done|complete|finished|closed)",
             "Retry the MCP client connection once on a dropped stream",
             "Add a retry budget to the settings screen",
             "Write the pilot README",

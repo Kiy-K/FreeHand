@@ -24,7 +24,6 @@ HOMES = PILOT / "homes"
 FIXTURES = PILOT / "fixtures"
 RUNS = PILOT / "runs"
 WORK = Path(os.environ.get("PILOT_WORK") or "/tmp/freehand-pilot")
-INVALID_STATUS = ("error", "interrupted", "stopped_usage_limit")
 
 
 def read_json(path: Path) -> dict:
@@ -77,19 +76,36 @@ def record_baseline(case: dict, repo: Path, rundir: Path) -> None:
     write_json(rundir / "baseline.json", seen)
 
 
+def unpack(where: Path, revision: str) -> None:
+    """Copy one revision of this repository into where. A copy, not a branch, so no history comes with it."""
+    tar = subprocess.run(["git", "archive", revision], cwd=ROOT, capture_output=True, check=True)
+    subprocess.run(["tar", "-x", "-C", str(where)], input=tar.stdout, check=True)
+
+
 def prepare(case: dict, variant: str, slot: Path, rundir: Path) -> dict:
-    """A worktree at the case's revision with its grader test in place, the seeded task list, an empty home."""
+    """A copy of the case's revision with its grader test in place, the seeded task list, and a fresh home.
+
+    The fixture is unpacked out of this repository rather than checked out of it: a worktree would carry every ref
+    of the clone, and git log in it would hand the model the fix commit and this pilot's own rubric.
+    """
     fix = case["fixture"]
     repo, home = slot / "repo", slot / "home"
     slot.mkdir(parents=True, exist_ok=True)
     rundir.mkdir(parents=True, exist_ok=True)
     revision = fix.get("parent") or fix["revision"]
-    git("worktree", "add", "--detach", str(repo), revision)
-    if fix.get("parent"):
-        graders = sorted({g.split("::")[0] for g in fix.get("graders") or []})
-        git("-C", str(repo), "checkout", fix["fix"], "--", *graders)
+    repo.mkdir(parents=True, exist_ok=True)
+    unpack(repo, revision)
+    git("-C", str(repo), "init", "-q")
+    for grader in sorted({g.split("::")[0] for g in fix.get("graders") or []}):
+        blob = subprocess.run(["git", "show", fix["fix"] + ":" + grader], cwd=ROOT,
+                              capture_output=True, text=True, check=True).stdout
+        (repo / grader).parent.mkdir(parents=True, exist_ok=True)
+        (repo / grader).write_text(blob, encoding="utf-8")
     if fix.get("seed"):
-        shutil.copy2(FIXTURES / "todo" / f"{fix['seed']}.md", repo / "TODO.md")
+        shutil.copy2(FIXTURES / "todo" / (fix["seed"] + ".md"), repo / "TODO.md")
+    who = ["-c", "user.name=pilot", "-c", "user.email=pilot@example.invalid", "-c", "commit.gpgsign=false"]
+    git("-C", str(repo), *who, "add", "-A")
+    git("-C", str(repo), *who, "commit", "-q", "-m", "pilot fixture")
     shutil.copytree(HOMES / variant, home)
     real_home = Path(os.environ.get("FREEHAND_HOME") or Path.home() / ".freehand")
     signed_in = (real_home / "auth.json").is_file()
@@ -131,7 +147,7 @@ class Timed:
             line, self.buf = self.buf.split("\n", 1)
             if line.strip():
                 try:
-                    event = json.loads(line)
+                    event: dict = json.loads(line)
                 except ValueError:
                     event = {"type": "raw", "text": line}
                 event["t"] = round(time.time() - self.t0, 1)
@@ -177,16 +193,19 @@ def one(case_id: str, variant: str, rundir: Path) -> int:
 
     session.set_trust(repo, True)
     overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
-                 "max_cost_usd": settings["max_cost_usd"], "status_line": False}
+                 "max_cost_usd": settings["max_cost_usd"]}
     d = session.create(repo, interactive=False, overrides=overrides)
     (d / "task.md").write_text(session.context_block(repo, project=True) + case["prompt"] + "\n", encoding="utf-8")
     t0 = time.time()
     with open(rundir / "events.jsonl", "w", encoding="utf-8") as f:
         rc, _ = ui.run_headless(d, console=Console(stderr=True, highlight=False), json_out=Timed(f, t0))
+    shutil.copy2(d / "task.md", rundir / "task.md")     # what the model was shown, kept with the run
+    cfg = read_json(d / "config.json") if (d / "config.json").is_file() else {}
     meta: dict = {"case": case_id, "variant": variant, "workflow": case["workflow"], "capability": case["capability"],
             "rc": rc, "elapsed_s": round(time.time() - t0, 1), "session": str(d), "repo": run["repo"],
-            "revision": run["revision"], "model": settings["model"], "effort": settings["reasoning_effort"],
-            "max_cost_usd": settings["max_cost_usd"]}
+            "revision": run["revision"], "model": cfg.get("model") or settings["model"],
+            "effort": cfg.get("reasoning_effort") or settings["reasoning_effort"],
+            "provider": cfg.get("provider") or "", "max_cost_usd": settings["max_cost_usd"]}
     meta.update(result_of(rundir / "events.jsonl"))
     try:
         (rundir / "transcript.md").write_text(session.export_markdown(d), encoding="utf-8")
@@ -197,6 +216,9 @@ def one(case_id: str, variant: str, rundir: Path) -> int:
 
 
 def run_all(args) -> int:
+    if WORK.resolve().is_relative_to(ROOT.resolve()):
+        print("PILOT_WORK must be outside the repository: the home under it holds a real credential")
+        return 2
     data = read_json(CASES)
     settings = data["settings"]
     wanted = set(args.cases or ())
@@ -218,7 +240,16 @@ def run_all(args) -> int:
         if (rundir / "run.json").is_file() and (slot / "repo").is_dir():
             run = read_json(rundir / "run.json")
         else:
-            run = prepare(case, variant, slot, rundir)
+            try:
+                run = prepare(case, variant, slot, rundir)
+            except Exception as exc:            # a broken fixture is an invalid pair, not a failed case
+                rundir.mkdir(parents=True, exist_ok=True)
+                write_json(rundir / "run.json", {"case": case["id"], "variant": variant, "repo": "", "home": "",
+                                                 "revision": "", "graders": [], "signed_in": False})
+                write_json(rundir / "meta.json", {"case": case["id"], "variant": variant, "status": "error",
+                                                  "summary": "the fixture could not be prepared: " + str(exc)})
+                print("  fixture failed: " + str(exc))
+                continue
         if args.dry:
             print(f"{case['id']}-{variant}: {case['workflow']} fixture ready at {run['repo']}")
             continue
@@ -238,18 +269,11 @@ def run_all(args) -> int:
 
 
 def clean(stamp: str | None) -> int:
-    """Take the worktrees back out of git's list and drop the work directories."""
-    removed = 0
-    for line in git("worktree", "list", "--porcelain").splitlines():
-        if not line.startswith("worktree "):
-            continue
-        path = Path(line.split(" ", 1)[1])
-        if path.is_relative_to(WORK):
-            git("worktree", "remove", "--force", str(path))
-            removed += 1
+    """Drop the work directories. A fixture is a plain copy, so nothing has to come out of git's own list."""
+    root = WORK / stamp if stamp else WORK
+    shutil.rmtree(root, ignore_errors=True)
     git("worktree", "prune")
-    shutil.rmtree(WORK / stamp if stamp else WORK, ignore_errors=True)
-    print(f"removed {removed} worktrees under {WORK}")
+    print("removed " + str(root))
     return 0
 
 
