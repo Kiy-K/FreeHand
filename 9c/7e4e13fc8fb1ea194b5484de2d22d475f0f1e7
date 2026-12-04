@@ -1,0 +1,34 @@
+tests/test_pilot.py
+  s_3a540de3c0809b::t_a0b5d6e5b76f95 18-20,111-115,203,206,299-311,314-342
+  s_3a540de3c0809b::t_f6b482e239e8dd 312-313
+pilot/README.md
+  s_3a540de3c0809b::t_c1dbcf97089040 104-106
+  s_3a540de3c0809b::t_7970ee2f874815 18-20,27,47-50,58,64-68
+pilot/vm/bootstrap.sh
+  s_3a540de3c0809b::t_7970ee2f874815 14
+pilot/run.py
+  s_3a540de3c0809b::t_7a19fa63d799c6 79-84,86-90,96-103,105-108,196,202-203,206-208,219-221,243-252,272-274,276
+  s_3a540de3c0809b::t_8494a124f05e0d 150
+pilot/score.py
+  s_3a540de3c0809b::t_54a5361bddd3e7 71-90,101-108,178-179,187-190,202-205,248-249,267-269,297,310,312
+  s_3a540de3c0809b::t_7a19fa63d799c6 24
+  s_3a540de3c0809b::t_8494a124f05e0d 28-30
+pilot/cases.json
+  s_3a540de3c0809b::t_a0b5d6e5b76f95 125,189-190,227-228,240,266-267,303-304,411-412
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9c7e4e13fc8fb1ea194b5484de2d22d475f0f1e7",
+  "prompts": {},
+  "sessions": {
+    "s_3a540de3c0809b": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a240b5-f7d4-74bb-8373-760920ff3ebe",
+        "model": "auto"
+      },
+      "human_author": "Kiy-K <tannguyenkhoitruong@gmail.com>"
+    }
+  }
+}
