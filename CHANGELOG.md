@@ -13,6 +13,7 @@ All notable changes to Freehand are recorded here. The format follows
 - Run the full A/B matrix on a ChatGPT plan in the local VM, using the host sign-in without copying credentials.
 
 ### Fixed
+- Desktop packaging uses an Electron Builder release with a patched `glob` dependency.
 - Pilot grading recognizes capability calls in compound commands and accepts labeled Todo counts.
 - WebSocket HTTP proxy tunnels bracket IPv6 destination addresses correctly in CONNECT requests.
 - MCP ignores non-object JSON diagnostics on standard output while continuing to read valid protocol replies.

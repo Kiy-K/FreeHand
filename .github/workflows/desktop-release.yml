@@ -95,7 +95,7 @@ jobs:
           if [ '${{ inputs.allow_unsigned }}' = 'true' ]; then
             unset CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER
             if [ '${{ runner.os }}' = 'macOS' ]; then
-              extra="--config.mac.identity=- --config.mac.notarize=false --config.mac.hardenedRuntime=false"
+              extra="--config.mac.sign.identity=- --config.mac.notarize=false --config.mac.sign.hardenedRuntime=false"
             fi
           fi
           if [ '${{ runner.os }}' = 'macOS' ] && [ "$MAC_SIGNED" = 'true' ]; then
