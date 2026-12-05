@@ -8,6 +8,7 @@ All notable changes to Freehand are recorded here. The format follows
 
 ### Added
 - Repository-local A/B pilot commands for preparing fixtures, running paired trials, and grading the results.
+- The pilot can keep model sessions on the host and run Bash and repository graders in a local microVM.
 
 ### Fixed
 - WebSocket HTTP proxy tunnels bracket IPv6 destination addresses correctly in CONNECT requests.

@@ -137,18 +137,24 @@ def pytest_args(tests: list[str]) -> list[str]:
     return ["uv", "run", "--extra", "dev", "pytest", "-q", "-p", "no:cacheprovider", *tests]
 
 
-def pytest_check(repo: Path, tests: list[str], run=subprocess.run) -> tuple[bool, str]:
+def pytest_check(repo: Path, tests: list[str], run=subprocess.run, *, guest=None) -> tuple[bool, str]:
     """The case's grader test, in the fixture worktree, so it grades the model's tree and not this repository's."""
     try:
-        p = run(pytest_args(tests), cwd=repo, capture_output=True, text=True, timeout=1800)
+        if guest:
+            p = guest.run(pytest_args(tests), timeout=1800, check=False)
+        else:
+            p = run(pytest_args(tests), cwd=repo, capture_output=True, text=True, timeout=1800)
     except subprocess.TimeoutExpired:
         return False, "pytest timed out after 1800 s"
-    out = (p.stdout or "") + (p.stderr or "")
-    tail = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    if guest:
+        stdout, stderr = (part.decode("utf-8", errors="replace") for part in (p.stdout, p.stderr))
+    else:
+        stdout, stderr = p.stdout or "", p.stderr or ""
+    tail = [ln.strip() for ln in (stdout.strip() or stderr).splitlines() if ln.strip()]
     detail = f"pytest exit {p.returncode}: {tail[-1] if tail else 'no output'}"
     if p.returncode:
         return False, detail
-    if not re.search(r"\b\d+ passed\b", out):
+    if not re.search(r"\b\d+ passed\b", stdout + "\n" + stderr):
         return False, detail + " (no test passed: an empty or all-skipped suite is not a pass)"
     return True, detail
 
@@ -158,23 +164,27 @@ def baseline_text(rundir: Path, name: str) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
-def check_one(rundir: Path, repo: Path, check: dict) -> tuple[bool, str]:
+def check_one(rundir: Path, repo: Path, check: dict, *, guest=None) -> tuple[bool, str]:
+    def read(name: str) -> str:
+        if guest:
+            return guest.read_file(name)
+        path = repo / name
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
     kind = check["kind"]
     if kind == "pytest":
-        return pytest_check(repo, check["tests"])
+        return pytest_check(repo, check["tests"], guest=guest)
     if kind in ("unchanged", "changed"):
         wrong = []
         for name in check["files"]:
-            was, now = baseline_text(rundir, name), ""
-            if (repo / name).is_file():
-                now = (repo / name).read_text(encoding="utf-8", errors="replace")
+            was, now = baseline_text(rundir, name), read(name)
             same = bool(was) == bool(now) and was == now
             if (kind == "unchanged") != same:
                 wrong.append(name)
         return not wrong, (f"unchanged: {', '.join(check['files'])}" if not wrong
                            else f"{kind} failed for {', '.join(wrong)}")
     name = check["file"]
-    text = (repo / name).read_text(encoding="utf-8", errors="replace") if (repo / name).is_file() else ""
+    text = read(name)
     if not text:
         return False, f"{name} is missing"
     if kind == "file_contains":
@@ -197,8 +207,7 @@ def check_one(rundir: Path, repo: Path, check: dict) -> tuple[bool, str]:
                                             else f"{name} cites {len(found)} official URL(s), needs {check['min']}")
     if kind == "lines":
         before = Counter(ln.strip() for ln in baseline_text(rundir, name).splitlines())
-        now = (repo / name).read_text(encoding="utf-8", errors="replace") if (repo / name).is_file() else ""
-        after = Counter(ln.strip() for ln in now.splitlines())
+        after = Counter(ln.strip() for ln in text.splitlines())
         added, removed = after - before, before - after
         want_add = Counter(ln.strip() for ln in check["add"])
         want_remove = Counter(ln.strip() for ln in check["remove"])
@@ -237,9 +246,20 @@ def evaluate(case: dict, rundir: Path, adjudication: dict | None = None) -> dict
     if broken:
         result["reason"] = broken + ": rerun the pair"
         return result
-    for check in case["checks"]:
-        ok, detail = check_one(rundir, repo, check)
-        result["checks"].append({"kind": check["kind"], "ok": ok, "detail": detail})
+    guest = None
+    if "guest" in run:
+        from vm_bridge import Guest
+
+        guest = Guest(**run["guest"])
+    try:
+        for check in case["checks"]:
+            ok, detail = check_one(rundir, repo, check, guest=guest)
+            result["checks"].append({"kind": check["kind"], "ok": ok, "detail": detail})
+    except RuntimeError as exc:
+        if not guest:
+            raise
+        result["reason"] = f"guest grader could not read or run the fixture: {exc}"
+        return result
     failed = [c for c in result["checks"] if not c["ok"]]
     if meta.get("status") == "stopped_max_cost":
         result["status"], result["reason"] = "fail", "hit the per-run cost cap"

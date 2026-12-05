@@ -47,12 +47,12 @@ def git(*args: str) -> str:
     return p.stdout
 
 
-def plan_runs(cases: list[dict], variants: list[str]) -> list[tuple[dict, str]]:
+def plan_runs(cases: list[dict], variants: list[str], *, stock_first: bool = False) -> list[tuple[dict, str]]:
     """Every case in both variants, the variant that goes first alternating per case: the second variant then meets
     a machine and a provider that have just done the same work."""
     plan = []
     for i, case in enumerate(cases):
-        for variant in (variants if i % 2 == 0 else list(reversed(variants))):
+        for variant in (variants if stock_first or i % 2 == 0 else list(reversed(variants))):
             plan.append((case, variant))
     return plan
 
@@ -193,20 +193,36 @@ def one(case_id: str, variant: str, rundir: Path) -> int:
     overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
                  "max_cost_usd": settings["max_cost_usd"]}
     d = session.create(repo, interactive=False, overrides=overrides)
-    (d / "task.md").write_text(session.context_block(repo, project=True) + case["prompt"] + "\n", encoding="utf-8")
+    context = session.context_block(repo, project=True)
+    options = {}
+    guest = None
+    if "guest" in run:
+        from vm_bridge import Guest
+
+        guest = Guest(**run["guest"])
+        context = context.replace(str(repo), guest.repo).replace(run["home"], guest.home)
+        context = context.replace(session.own_command() + " mcp", "freehand mcp")
+        options["bash_invocation"] = guest.bash_invocation
+    (d / "task.md").write_text(context + case["prompt"] + "\n", encoding="utf-8")
     t0 = time.time()
-    with open(rundir / "events.jsonl", "w", encoding="utf-8") as f:
-        rc, _ = ui.run_headless(d, console=Console(stderr=True, highlight=False), json_out=Timed(f, t0))
+    try:
+        with open(rundir / "events.jsonl", "w", encoding="utf-8") as f:
+            rc, _ = ui.run_headless(d, console=Console(stderr=True, highlight=False), json_out=Timed(f, t0), **options)
+        elapsed = round(time.time() - t0, 1)
+    finally:
+        if guest:
+            guest.stop_processes()
     shutil.copy2(d / "task.md", rundir / "task.md")     # what the model was shown, kept with the run
     cfg = read_json(d / "config.json") if (d / "config.json").is_file() else {}
     meta: dict = {"case": case_id, "variant": variant, "workflow": case["workflow"], "capability": case["capability"],
-            "rc": rc, "elapsed_s": round(time.time() - t0, 1), "session": str(d), "repo": run["repo"],
+            "rc": rc, "elapsed_s": elapsed, "session": str(d), "repo": guest.repo if guest else run["repo"],
             "revision": run["revision"], "model": cfg.get("model") or settings["model"],
             "effort": cfg.get("reasoning_effort") or settings["reasoning_effort"],
             "provider": cfg.get("provider") or "", "max_cost_usd": settings["max_cost_usd"]}
     meta.update(result_of(rundir / "events.jsonl"))
     state_path = d / ".state" / "meta.json"
     state = read_json(state_path) if state_path.is_file() else {}
+    meta["auth_route"] = state.get("auth")
     meta["cost_known"] = (state.get("cost_known") is True
                           and isinstance(state.get("model_calls"), int) and state["model_calls"] > 0
                           and state.get("model_calls") == meta.get("model_calls")
@@ -236,6 +252,15 @@ def run_all(args) -> int:
         print("Configure and verify a provider-side hard USD limit covering all pilot usage, then pass "
               "--provider-limit-confirmed. Local accounting cannot enforce provider charges.")
         return 2
+    sandbox = getattr(args, "sandbox", None)
+    if sandbox:
+        from vm_bridge import Guest, GuestError, validate_sandbox
+
+        try:
+            validate_sandbox(sandbox)
+        except (ValueError, GuestError) as exc:
+            print(f"Guest preflight failed: {exc}", file=sys.stderr)
+            return 2
     manifest = CASES.read_bytes()
     data = json.loads(manifest)
     settings = data["settings"]
@@ -254,10 +279,13 @@ def run_all(args) -> int:
     root = Path(args.out) if args.out else RUNS / stamp
     root = root.resolve()                       # the child process runs in the worktree, so it needs absolute paths
     root.mkdir(parents=True, exist_ok=True)
-    plan = plan_runs(cases, variants)
+    stock_first = getattr(args, "stock_first", False)
+    if stock_first:
+        variants = sorted(variants)
+    plan = plan_runs(cases, variants, stock_first=stock_first)
     plan_path = root / "plan.json"
     planned = {"settings": settings, "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "dry": args.dry,
-               "runs": [[case["id"], variant] for case, variant in plan]}
+               "sandbox": sandbox, "runs": [[case["id"], variant] for case, variant in plan]}
     if plan_path.exists():
         prior = read_json(plan_path)
         if any(prior.get(key) != val for key, val in planned.items()):
@@ -283,6 +311,10 @@ def run_all(args) -> int:
         else:
             try:
                 run = prepare(case, variant, slot, rundir, dry=args.dry)
+                if sandbox:
+                    guest = Guest.prepare(sandbox, Path(run["repo"]), HOMES / variant)
+                    run["guest"] = guest.metadata()
+                    write_json(rundir / "run.json", run)
             except Exception as exc:            # a broken fixture is an invalid pair, not a failed case
                 rundir.mkdir(parents=True, exist_ok=True)
                 write_json(rundir / "run.json", {"case": case["id"], "variant": variant, "repo": "", "home": "",
@@ -292,7 +324,8 @@ def run_all(args) -> int:
                 print("  fixture failed: " + str(exc))
                 return 2
         if args.dry:
-            print(f"{case['id']}-{variant}: {case['workflow']} fixture ready at {run['repo']}")
+            location = guest.repo if sandbox else run["repo"]
+            print(f"{case['id']}-{variant}: {case['workflow']} fixture ready at {location}")
             continue
         if not run["signed_in"]:
             print(f"{case['id']}-{variant}: no credential to run with: sign in first")
@@ -401,6 +434,8 @@ def main(argv=None) -> int:
     p.add_argument("--variants", nargs="*", choices=("A", "B"), default=[], help="only these variants")
     p.add_argument("--out", help="run root (default pilot/runs/<UTC stamp>)")
     p.add_argument("--dry", action="store_true", help="build every fixture and home, then stop before the model")
+    p.add_argument("--sandbox", help="keep the model on the host and execute Bash in this dedicated local microsandbox")
+    p.add_argument("--stock-first", action="store_true", help="run A before B for each selected case (smoke tests only)")
     p.add_argument("--provider-limit-confirmed", action="store_true",
                    help="confirm a provider-side hard USD limit covering all pilot usage; local estimates are not a "
                         "provider spending guarantee")

@@ -37,10 +37,10 @@ It does not produce model events. Use a separate output directory for paid trial
 
 ## Live-run gate
 
-Run live only in an isolated VM with dedicated credentials and a verified, enforced provider limit of no more than
-$50 for the entire pilot, including smoke trials, retries, and any restart on another machine. A usage alert or
-invoice estimate is not a hard limit. Confirm the configured model and pricing with the provider before you start.
-If the provider cannot enforce the limit, do not run the paid pilot.
+Run live only with isolated Bash execution, dedicated credentials, and a verified, enforced provider limit of no
+more than $50 for the entire pilot, including smoke trials, retries, and any restart on another machine. A usage
+alert or invoice estimate is not a hard limit. Confirm the configured model and pricing before you start. If the
+provider cannot enforce the limit, do not run the paid pilot.
 
 Start with one A/B pair per workflow (cases `01`, `05`, `09`). Check that actual events, costs, and scoring evidence
 are present, and that only B receives the capability hint. Run the full matrix only after that review.
@@ -61,9 +61,44 @@ starts by at least ten seconds, and stops if cost accounting is missing or unres
 the ledger to continue. There are no automatic paid retries. Use a new output root for a fresh attempt if the
 previous one did not finish, and check the provider's usage if a reservation remains unresolved.
 
+## Local microVM: host model, guest Bash
+
+Use `--sandbox NAME` with an already booted, dedicated local `microsandbox` VM with no host mounts. The host keeps
+the model session, credentials, and transcript. The runner copies a history-free fixture and an A or B home
+template into the VM. A different unprivileged guest account owns each fixture. Bash and repository grader tests
+run as that account. The host scoring process compares bounded reads of declared guest files against the baseline;
+it never executes code from the guest fixture. The two modes must not be mixed within one comparison.
+
+Use the same pinned checkout to bootstrap the guest as for the host. After the guest has a checkout at
+`/root/FreeHand` and `uv` on its path, install the pinned Freehand tools where the guest accounts can reach them:
+
+```bash
+microsandbox exec --local NAME -- env UV_PROJECT_ENVIRONMENT=/opt/freehand-pilot \
+  uv sync --locked --no-editable --no-dev --project /root/FreeHand
+```
+
+Keep `/root` private in the VM. Do not mount the desktop home, forward a model credential, or sign in inside this
+VM. Use a private host Freehand home with the dedicated credential. The split mode does not expose the live
+transcript for editing from guest Bash; this applies equally to both variants.
+
+```bash
+# From the host checkout, validate fixture transfer without any model calls.
+uv run python pilot/run.py --sandbox NAME --stock-first --dry --cases 01 05 09
+
+# From the host, only after the live-run gate is satisfied.
+uv run python pilot/run.py --sandbox NAME --stock-first --provider-limit-confirmed \
+  --cases 01 05 09 --out pilot/runs/local-smoke
+uv run python pilot/score.py pilot/runs/local-smoke
+```
+
+`--stock-first` runs A then B per smoke case. Omit it for the full pilot's alternating order. Keep the same guest
+running until scoring is complete. The usual `--clean` affects host work directories only; dispose of the dedicated
+VM separately when its artifacts are no longer needed.
+
 ## Scoring and Notion handoff
 
-Score on the machine that holds the fixture trees, before cleaning them or shutting down the VM:
+For an all-in-VM run, score there. For a split run, score on the host while the guest is still running. In both
+modes, finish scoring before cleaning the fixtures or shutting down their VM:
 
 ```bash
 uv run python pilot/score.py "$RUN"
