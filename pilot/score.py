@@ -228,6 +228,7 @@ def evaluate(case: dict, rundir: Path, adjudication: dict | None = None) -> dict
               "capability": case["capability"], "status": "invalid", "reason": "", "checks": [],
               "first_call_s": None, "first_call": None, "run_status": meta.get("status"),
               "cost_usd": meta.get("cost_usd"), "tool_calls": int(meta.get("tool_calls") or 0),
+              "cost_basis": meta.get("cost_basis"),
               "output_tokens": int(meta.get("output_tokens") or 0), "elapsed_s": meta.get("elapsed_s"),
               "session": meta.get("session"), "provider": meta.get("provider") or "",
               "rubric": case.get("rubric", "")}
@@ -383,6 +384,7 @@ def notion_rows(results: list[dict]) -> dict:
         rows.setdefault(r["case"], {"name": r["name"]})[r["variant"]] = {
             "outcome": OUTCOME[r["status"]], "cost_usd": (round(r["cost_usd"], 4)
                                                             if r["cost_usd"] is not None else None),
+            "cost_basis": r.get("cost_basis"),
             "first_relevant_call": "-" if r["first_call_s"] is None else seconds(r["first_call_s"]),
             "tool_calls": r["tool_calls"], "nudges": "", "note": r["reason"][:300],
             "expected": r.get("rubric", ""),
@@ -448,6 +450,8 @@ def main(argv=None) -> int:
     write_json(out / "notion.json", {"rows": notion_rows(results)})
     write_json(out / "decision.json", verdict)
     print(f"{len(results)} runs scored from {root}")
+    if any(r["cost_basis"] == "api_equivalent_estimate" for r in results):
+        print("ChatGPT-plan costs are API-equivalent estimates, not charges or units of plan allowance.")
     print(table(agg))
     print()
     for line in verdict["findings"]:

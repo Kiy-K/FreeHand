@@ -95,6 +95,22 @@ uv run python pilot/score.py pilot/runs/local-smoke
 running until scoring is complete. The usual `--clean` affects host work directories only; dispose of the dedicated
 VM separately when its artifacts are no longer needed.
 
+### ChatGPT-plan smoke test
+
+`--chatgpt-smoke` is a separate protocol for a six-trial smoke test, not a way to run the full paid-API pilot.
+Sign in to ChatGPT on the host. The runner allows only ChatGPT plan authentication against OpenAI, never falls
+back to an API key, and selects cases `01`, `05`, and `09` in A-then-B order. The ledger permits six plan trials
+across output roots. The $2 per-run threshold uses list prices and stops after a response takes the estimate over
+the threshold; it is not a cap on provider billing or plan allowance. No failed trial is rerun automatically.
+
+```bash
+uv run python pilot/run.py --sandbox NAME --chatgpt-smoke --out pilot/runs/plan-smoke
+uv run python pilot/score.py pilot/runs/plan-smoke
+```
+
+Treat dollar figures as API-equivalent estimates, not charges. Check [ChatGPT usage](https://chatgpt.com/settings/usage)
+for plan allowance. These six trials alone cannot support a decision about the full workload.
+
 ## Scoring and Notion handoff
 
 For an all-in-VM run, score there. For a split run, score on the host while the guest is still running. In both

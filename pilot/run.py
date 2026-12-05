@@ -29,6 +29,8 @@ FIXTURES = PILOT / "fixtures"
 RUNS = PILOT / "runs"
 WORK = Path(os.environ.get("PILOT_WORK") or "/tmp/freehand-pilot")
 STAMP = re.compile(r"[0-9]{8}-[0-9]{6}(?:-[0-9]{9})?")
+CHATGPT_SMOKE_CASES = frozenset({"01", "05", "09"})
+CHATGPT_SMOKE_TRIALS = 2 * len(CHATGPT_SMOKE_CASES)
 
 
 def read_json(path: Path) -> dict:
@@ -174,6 +176,17 @@ def result_of(events: Path) -> dict:
     return {}
 
 
+def trial_overrides(settings: dict, chatgpt_smoke: bool) -> dict:
+    overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
+                 "max_cost_usd": settings["max_cost_usd"]}
+    if chatgpt_smoke:
+        from freehand.runtime import providers
+
+        provider = providers.get(providers.RESPONSES)
+        overrides.update(auth="chatgpt", provider=provider.name, api_base=provider.api_base, api_key_env=None)
+    return overrides
+
+
 def one(case_id: str, variant: str, rundir: Path) -> int:
     """One session, in the worktree of the case: this is what --one runs in its own process."""
     rundir = rundir.resolve()                   # before the chdir below, or a relative path would point elsewhere
@@ -190,9 +203,10 @@ def one(case_id: str, variant: str, rundir: Path) -> int:
     from freehand import session, ui
 
     session.set_trust(repo, True)
-    overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
-                 "max_cost_usd": settings["max_cost_usd"]}
-    d = session.create(repo, interactive=False, overrides=overrides)
+    plan_usage = run.get("chatgpt_smoke", False)
+    if plan_usage and "guest" not in run:
+        raise SystemExit("ChatGPT smoke must run Bash in a microsandbox")
+    d = session.create(repo, interactive=False, overrides=trial_overrides(settings, plan_usage))
     context = session.context_block(repo, project=True)
     options = {}
     guest = None
@@ -223,6 +237,11 @@ def one(case_id: str, variant: str, rundir: Path) -> int:
     state_path = d / ".state" / "meta.json"
     state = read_json(state_path) if state_path.is_file() else {}
     meta["auth_route"] = state.get("auth")
+    if plan_usage:
+        meta["cost_basis"] = "api_equivalent_estimate"
+        if state.get("auth") != "chatgpt":
+            meta["status"] = "error"
+            meta["summary"] = "ChatGPT-plan usage was not recorded; the run cannot be counted."
     meta["cost_known"] = (state.get("cost_known") is True
                           and isinstance(state.get("model_calls"), int) and state["model_calls"] > 0
                           and state.get("model_calls") == meta.get("model_calls")
@@ -248,11 +267,15 @@ def run_all(args) -> int:
     if not safe_work():
         print("PILOT_WORK must be outside the repository, owned by you, and not writable by others", file=sys.stderr)
         return 2
-    if not args.dry and not args.provider_limit_confirmed:
+    chatgpt_smoke = getattr(args, "chatgpt_smoke", False)
+    if not args.dry and not args.provider_limit_confirmed and not chatgpt_smoke:
         print("Configure and verify a provider-side hard USD limit covering all pilot usage, then pass "
               "--provider-limit-confirmed. Local accounting cannot enforce provider charges.")
         return 2
     sandbox = getattr(args, "sandbox", None)
+    if chatgpt_smoke and (not sandbox or args.cases or args.variants):
+        print("ChatGPT smoke requires --sandbox and chooses its own three A/B cases", file=sys.stderr)
+        return 2
     if sandbox:
         from vm_bridge import Guest, GuestError, validate_sandbox
 
@@ -264,7 +287,7 @@ def run_all(args) -> int:
     manifest = CASES.read_bytes()
     data = json.loads(manifest)
     settings = data["settings"]
-    wanted = set(args.cases or ())
+    wanted = CHATGPT_SMOKE_CASES if chatgpt_smoke else set(args.cases or ())
     if wanted - {c["id"] for c in data["cases"]}:
         print("Unknown pilot case ID", file=sys.stderr)
         return 2
@@ -279,13 +302,14 @@ def run_all(args) -> int:
     root = Path(args.out) if args.out else RUNS / stamp
     root = root.resolve()                       # the child process runs in the worktree, so it needs absolute paths
     root.mkdir(parents=True, exist_ok=True)
-    stock_first = getattr(args, "stock_first", False)
+    stock_first = chatgpt_smoke or getattr(args, "stock_first", False)
     if stock_first:
         variants = sorted(variants)
     plan = plan_runs(cases, variants, stock_first=stock_first)
     plan_path = root / "plan.json"
     planned = {"settings": settings, "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "dry": args.dry,
-               "sandbox": sandbox, "runs": [[case["id"], variant] for case, variant in plan]}
+               "sandbox": sandbox, "chatgpt_smoke": True if chatgpt_smoke else None,
+               "runs": [[case["id"], variant] for case, variant in plan]}
     if plan_path.exists():
         prior = read_json(plan_path)
         if any(prior.get(key) != val for key, val in planned.items()):
@@ -314,6 +338,9 @@ def run_all(args) -> int:
                 if sandbox:
                     guest = Guest.prepare(sandbox, Path(run["repo"]), HOMES / variant)
                     run["guest"] = guest.metadata()
+                if chatgpt_smoke:
+                    run["chatgpt_smoke"] = True
+                if sandbox or chatgpt_smoke:
                     write_json(rundir / "run.json", run)
             except Exception as exc:            # a broken fixture is an invalid pair, not a failed case
                 rundir.mkdir(parents=True, exist_ok=True)
@@ -348,10 +375,16 @@ def run_all(args) -> int:
                     if entry.get("state") != "complete" or cost is None:
                         raise ValueError("unresolved or invalid budget entry")
                     total += cost
+                prior_smoke_trials = sum(bool(entry.get("chatgpt_smoke")) for entry in ledger["runs"])
+                if chatgpt_smoke and prior_smoke_trials >= CHATGPT_SMOKE_TRIALS:
+                    print("The six ChatGPT-plan smoke trial slots have been used")
+                    return 3
                 if total + allowance > cap:
                     print("Insufficient remaining pilot allowance")
                     return 3
                 entry = {"state": "reserved", "allowance_usd": allowance, "output": str(rundir)}
+                if chatgpt_smoke:
+                    entry["chatgpt_smoke"] = True
                 ledger["runs"].append(entry)
                 save_ledger(ledger_path, ledger)
                 if case.get("workflow") == "web":
@@ -364,7 +397,8 @@ def run_all(args) -> int:
                 rc = spawn(case, run, rundir)
                 meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
                 cost = valid_amount(meta.get("cost_usd"))
-                if cost is None or meta.get("cost_known") is not True:
+                if (cost is None or meta.get("cost_known") is not True
+                        or (chatgpt_smoke and meta.get("auth_route") != "chatgpt")):
                     print("Missing or invalid cost; reservation remains unresolved")
                     return 2
                 entry.update(state="complete", cost_usd=cost)
@@ -372,7 +406,8 @@ def run_all(args) -> int:
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 print(f"Budget accounting error: {exc}")
                 return 2
-        print(f"  rc={rc} status={meta.get('status')} cost={meta.get('cost_usd')} "
+        cost_label = "estimated_api_cost_usd" if chatgpt_smoke else "cost"
+        print(f"  rc={rc} status={meta.get('status')} {cost_label}={meta.get('cost_usd')} "
               f"tool_calls={meta.get('tool_calls')} elapsed={meta.get('elapsed_s')}s")
         if meta.get("status") not in ("done", "stopped_max_cost"):
             return 2
@@ -436,9 +471,11 @@ def main(argv=None) -> int:
     p.add_argument("--dry", action="store_true", help="build every fixture and home, then stop before the model")
     p.add_argument("--sandbox", help="keep the model on the host and execute Bash in this dedicated local microsandbox")
     p.add_argument("--stock-first", action="store_true", help="run A before B for each selected case (smoke tests only)")
-    p.add_argument("--provider-limit-confirmed", action="store_true",
-                   help="confirm a provider-side hard USD limit covering all pilot usage; local estimates are not a "
-                        "provider spending guarantee")
+    billing = p.add_mutually_exclusive_group()
+    billing.add_argument("--provider-limit-confirmed", action="store_true",
+                         help="confirm a provider-side hard USD limit covering all pilot usage")
+    billing.add_argument("--chatgpt-smoke", action="store_true",
+                         help="use ChatGPT plan only for six local VM trials; report API-equivalent estimates")
     p.add_argument("--clean", nargs="?", const="all", help="remove owned pilot fixtures and homes, not budget records")
     args = p.parse_args(argv)
     if args.one:

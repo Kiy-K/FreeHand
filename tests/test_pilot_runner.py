@@ -160,3 +160,61 @@ def test_reconciles_reservations_and_paces_web_calls_across_outputs(tmp_path, mo
     assert run.run_all(args) == 3
     assert waits == [10] and len(launches) == 2
     assert [entry["cost_usd"] for entry in json.loads((work / "budget.json").read_text())["runs"]] == [1.75] * 2
+
+
+def test_chatgpt_smoke_uses_only_the_plan_auth_route(tmp_path, monkeypatch):
+    from freehand.runtime import agent, auth, providers
+
+    cfg = run.trial_overrides({"model": "gpt-6.2-sol", "reasoning_effort": "high", "max_cost_usd": 2}, True)
+    assert cfg["api_base"] == providers.get(providers.RESPONSES).api_base
+    session = agent.Agent(tmp_path)
+    session.cfg.update(cfg)
+
+    def no_plan(*args, **kwargs):
+        raise auth.NeedLogin("no plan sign-in")
+
+    monkeypatch.setattr(auth.Store, "access_token", no_plan)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    with pytest.raises(auth.NeedLogin):
+        session.credentials()
+
+
+def test_chatgpt_smoke_is_sandbox_only_and_limited_to_six_runs(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    monkeypatch.setattr(run, "WORK", work)
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"settings": {"total_cap_usd": 50, "max_cost_usd": 2},
+                                 "cases": [{"id": f"{i:02}", "workflow": "repo"} for i in range(1, 13)]}))
+    monkeypatch.setattr(run, "CASES", cases)
+    monkeypatch.syspath_prepend(str(run.PILOT))
+    import vm_bridge
+
+    monkeypatch.setattr(vm_bridge, "validate_sandbox", lambda name: None)
+    guest = SimpleNamespace(metadata=lambda: {"sandbox": "test"})
+    monkeypatch.setattr(vm_bridge.Guest, "prepare", lambda *args: guest)
+
+    def prepare(case, variant, slot, rundir, *, dry):
+        rundir.mkdir(parents=True)
+        return {"signed_in": True, "repo": str(slot)}
+
+    launched = []
+
+    def spawn(case, run, rundir):
+        assert run["chatgpt_smoke"] is True
+        launched.append(rundir.name)
+        (rundir / "meta.json").write_text(json.dumps({
+            "status": "done", "cost_known": True, "cost_usd": 0.25, "auth_route": "chatgpt",
+        }))
+        return 0
+
+    monkeypatch.setattr(run, "prepare", prepare)
+    monkeypatch.setattr(run, "spawn", spawn)
+    args = SimpleNamespace(dry=False, provider_limit_confirmed=False, chatgpt_smoke=True, sandbox=None,
+                           cases=[], variants=[], out=str(tmp_path / "a"))
+    assert run.run_all(args) == 2
+    args.sandbox = "test"
+    assert run.run_all(args) == 0
+    assert launched == ["01-A", "01-B", "05-A", "05-B", "09-A", "09-B"]
+    args.out = str(tmp_path / "b")
+    assert run.run_all(args) == 3
+    assert len(launched) == 6
