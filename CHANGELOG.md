@@ -10,6 +10,7 @@ All notable changes to Freehand are recorded here. The format follows
 - Repository-local A/B pilot commands for preparing fixtures, running paired trials, and grading the results.
 - The pilot can keep model sessions on the host and run Bash and repository graders in a local microVM.
 - A six-trial ChatGPT-plan pilot smoke test reports API-equivalent estimates without falling back to an API key.
+- Run the full A/B matrix on a ChatGPT plan in the local VM, using the host sign-in without copying credentials.
 
 ### Fixed
 - WebSocket HTTP proxy tunnels bracket IPv6 destination addresses correctly in CONNECT requests.

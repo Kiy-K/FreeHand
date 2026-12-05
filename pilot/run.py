@@ -89,7 +89,7 @@ def unpack(where: Path, revision: str) -> None:
     subprocess.run(["tar", "-x", "-C", str(where)], input=tar.stdout, check=True)
 
 
-def prepare(case: dict, variant: str, slot: Path, rundir: Path, *, dry: bool = False) -> dict:
+def prepare(case: dict, variant: str, slot: Path, rundir: Path, *, copy_auth: bool) -> dict:
     """A copy of the case's revision with its grader test in place, the seeded task list, and a fresh home.
 
     The fixture is unpacked out of this repository rather than checked out of it: a worktree would carry every ref
@@ -115,7 +115,7 @@ def prepare(case: dict, variant: str, slot: Path, rundir: Path, *, dry: bool = F
     git("-C", str(repo), *who, "commit", "-q", "-m", "pilot fixture")
     shutil.copytree(HOMES / variant, home)
     real_home = Path(os.environ.get("FREEHAND_HOME") or Path.home() / ".freehand")
-    signed_in = not dry and (real_home / "auth.json").is_file()
+    signed_in = copy_auth and (real_home / "auth.json").is_file()
     if signed_in:
         shutil.copy2(real_home / "auth.json", home / "auth.json")
         (home / "auth.json").chmod(0o600)
@@ -129,6 +129,10 @@ def prepare(case: dict, variant: str, slot: Path, rundir: Path, *, dry: bool = F
 def spawn(case: dict, run: dict, rundir: Path) -> int:
     """One session in its own process, so that nothing of the last run survives into it."""
     env = dict(os.environ, FREEHAND_HOME=run["home"])
+    if run.get("chatgpt_plan"):
+        from freehand.runtime.auth import home
+
+        env["PILOT_CHATGPT_HOME"] = str(home().resolve())
     cmd = [sys.executable, str(Path(__file__).resolve()), "--one", case["id"], run["variant"], str(rundir)]
     p = subprocess.run(cmd, cwd=run["repo"], env=env, capture_output=True, text=True)
     (rundir / "session.log").write_text((p.stdout or "") + (p.stderr or ""), encoding="utf-8")
@@ -176,10 +180,10 @@ def result_of(events: Path) -> dict:
     return {}
 
 
-def trial_overrides(settings: dict, chatgpt_smoke: bool) -> dict:
+def trial_overrides(settings: dict, plan_usage: bool) -> dict:
     overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
                  "max_cost_usd": settings["max_cost_usd"]}
-    if chatgpt_smoke:
+    if plan_usage:
         from freehand.runtime import providers
 
         provider = providers.get(providers.RESPONSES)
@@ -203,12 +207,17 @@ def one(case_id: str, variant: str, rundir: Path) -> int:
     from freehand import session, ui
 
     session.set_trust(repo, True)
-    plan_usage = run.get("chatgpt_smoke", False)
-    if plan_usage and "guest" not in run:
-        raise SystemExit("ChatGPT smoke must run Bash in a microsandbox")
+    plan_usage = bool(run.get("chatgpt_plan"))
+    options = {}
+    if plan_usage:
+        from freehand.runtime.auth import Store
+
+        host_home = os.environ.get("PILOT_CHATGPT_HOME")
+        if "guest" not in run or not host_home:
+            raise SystemExit("ChatGPT benchmark requires host sign-in and Bash in a microsandbox")
+        options["chatgpt_store"] = Store(Path(host_home))
     d = session.create(repo, interactive=False, overrides=trial_overrides(settings, plan_usage))
     context = session.context_block(repo, project=True)
-    options = {}
     guest = None
     if "guest" in run:
         from vm_bridge import Guest
@@ -267,15 +276,22 @@ def run_all(args) -> int:
     if not safe_work():
         print("PILOT_WORK must be outside the repository, owned by you, and not writable by others", file=sys.stderr)
         return 2
-    chatgpt_smoke = getattr(args, "chatgpt_smoke", False)
-    if not args.dry and not args.provider_limit_confirmed and not chatgpt_smoke:
+    plan_mode = getattr(args, "chatgpt_plan", None)
+    if not args.dry and not args.provider_limit_confirmed and not plan_mode:
         print("Configure and verify a provider-side hard USD limit covering all pilot usage, then pass "
               "--provider-limit-confirmed. Local accounting cannot enforce provider charges.")
         return 2
     sandbox = getattr(args, "sandbox", None)
-    if chatgpt_smoke and (not sandbox or args.cases or args.variants):
-        print("ChatGPT smoke requires --sandbox and chooses its own three A/B cases", file=sys.stderr)
+    stock_first = getattr(args, "stock_first", False)
+    if plan_mode and (not sandbox or args.cases or args.variants or (plan_mode == "full" and stock_first)):
+        print("ChatGPT benchmarks require --sandbox and use a fixed case list and trial order", file=sys.stderr)
         return 2
+    if plan_mode and not args.dry:
+        from freehand.runtime.auth import Store
+
+        if not Store().has_login():
+            print("No ChatGPT sign-in on the host; run `freehand login` first", file=sys.stderr)
+            return 2
     if sandbox:
         from vm_bridge import Guest, GuestError, validate_sandbox
 
@@ -287,7 +303,7 @@ def run_all(args) -> int:
     manifest = CASES.read_bytes()
     data = json.loads(manifest)
     settings = data["settings"]
-    wanted = CHATGPT_SMOKE_CASES if chatgpt_smoke else set(args.cases or ())
+    wanted = CHATGPT_SMOKE_CASES if plan_mode == "smoke" else set(args.cases or ())
     if wanted - {c["id"] for c in data["cases"]}:
         print("Unknown pilot case ID", file=sys.stderr)
         return 2
@@ -302,16 +318,18 @@ def run_all(args) -> int:
     root = Path(args.out) if args.out else RUNS / stamp
     root = root.resolve()                       # the child process runs in the worktree, so it needs absolute paths
     root.mkdir(parents=True, exist_ok=True)
-    stock_first = chatgpt_smoke or getattr(args, "stock_first", False)
+    stock_first = plan_mode == "smoke" or stock_first
     if stock_first:
         variants = sorted(variants)
     plan = plan_runs(cases, variants, stock_first=stock_first)
     plan_path = root / "plan.json"
     planned = {"settings": settings, "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "dry": args.dry,
-               "sandbox": sandbox, "chatgpt_smoke": True if chatgpt_smoke else None,
+               "sandbox": sandbox, "chatgpt_plan": plan_mode,
                "runs": [[case["id"], variant] for case, variant in plan]}
     if plan_path.exists():
         prior = read_json(plan_path)
+        if prior.get("chatgpt_smoke") is True:
+            prior.setdefault("chatgpt_plan", "smoke")
         if any(prior.get(key) != val for key, val in planned.items()):
             print("Output already has a different plan; use a new output root", file=sys.stderr)
             return 2
@@ -334,13 +352,13 @@ def run_all(args) -> int:
             return 2
         else:
             try:
-                run = prepare(case, variant, slot, rundir, dry=args.dry)
+                run = prepare(case, variant, slot, rundir, copy_auth=not (args.dry or plan_mode))
                 if sandbox:
                     guest = Guest.prepare(sandbox, Path(run["repo"]), HOMES / variant)
                     run["guest"] = guest.metadata()
-                if chatgpt_smoke:
-                    run["chatgpt_smoke"] = True
-                if sandbox or chatgpt_smoke:
+                if plan_mode:
+                    run["chatgpt_plan"] = plan_mode
+                if sandbox:
                     write_json(rundir / "run.json", run)
             except Exception as exc:            # a broken fixture is an invalid pair, not a failed case
                 rundir.mkdir(parents=True, exist_ok=True)
@@ -354,7 +372,7 @@ def run_all(args) -> int:
             location = guest.repo if sandbox else run["repo"]
             print(f"{case['id']}-{variant}: {case['workflow']} fixture ready at {location}")
             continue
-        if not run["signed_in"]:
+        if not plan_mode and not run["signed_in"]:
             print(f"{case['id']}-{variant}: no credential to run with: sign in first")
             return 2
         cap = valid_amount(settings.get("total_cap_usd"))
@@ -375,16 +393,19 @@ def run_all(args) -> int:
                     if entry.get("state") != "complete" or cost is None:
                         raise ValueError("unresolved or invalid budget entry")
                     total += cost
-                prior_smoke_trials = sum(bool(entry.get("chatgpt_smoke")) for entry in ledger["runs"])
-                if chatgpt_smoke and prior_smoke_trials >= CHATGPT_SMOKE_TRIALS:
-                    print("The six ChatGPT-plan smoke trial slots have been used")
-                    return 3
+                if plan_mode:
+                    slots = CHATGPT_SMOKE_TRIALS if plan_mode == "smoke" else len(plan)
+                    used = sum((entry.get("chatgpt_plan") or ("smoke" if entry.get("chatgpt_smoke") else None))
+                               == plan_mode for entry in ledger["runs"])
+                    if used >= slots:
+                        print(f"All {slots} ChatGPT-plan {plan_mode} trial slots have been used")
+                        return 3
                 if total + allowance > cap:
                     print("Insufficient remaining pilot allowance")
                     return 3
                 entry = {"state": "reserved", "allowance_usd": allowance, "output": str(rundir)}
-                if chatgpt_smoke:
-                    entry["chatgpt_smoke"] = True
+                if plan_mode:
+                    entry["chatgpt_plan"] = plan_mode
                 ledger["runs"].append(entry)
                 save_ledger(ledger_path, ledger)
                 if case.get("workflow") == "web":
@@ -398,7 +419,7 @@ def run_all(args) -> int:
                 meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
                 cost = valid_amount(meta.get("cost_usd"))
                 if (cost is None or meta.get("cost_known") is not True
-                        or (chatgpt_smoke and meta.get("auth_route") != "chatgpt")):
+                        or (plan_mode and meta.get("auth_route") != "chatgpt")):
                     print("Missing or invalid cost; reservation remains unresolved")
                     return 2
                 entry.update(state="complete", cost_usd=cost)
@@ -406,7 +427,7 @@ def run_all(args) -> int:
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 print(f"Budget accounting error: {exc}")
                 return 2
-        cost_label = "estimated_api_cost_usd" if chatgpt_smoke else "cost"
+        cost_label = "estimated_api_cost_usd" if plan_mode else "cost"
         print(f"  rc={rc} status={meta.get('status')} {cost_label}={meta.get('cost_usd')} "
               f"tool_calls={meta.get('tool_calls')} elapsed={meta.get('elapsed_s')}s")
         if meta.get("status") not in ("done", "stopped_max_cost"):
@@ -474,8 +495,10 @@ def main(argv=None) -> int:
     billing = p.add_mutually_exclusive_group()
     billing.add_argument("--provider-limit-confirmed", action="store_true",
                          help="confirm a provider-side hard USD limit covering all pilot usage")
-    billing.add_argument("--chatgpt-smoke", action="store_true",
+    billing.add_argument("--chatgpt-smoke", dest="chatgpt_plan", action="store_const", const="smoke",
                          help="use ChatGPT plan only for six local VM trials; report API-equivalent estimates")
+    billing.add_argument("--chatgpt-full", dest="chatgpt_plan", action="store_const", const="full",
+                         help="use ChatGPT plan only for all paired local VM trials; no paid API fallback")
     p.add_argument("--clean", nargs="?", const="all", help="remove owned pilot fixtures and homes, not budget records")
     args = p.parse_args(argv)
     if args.one:

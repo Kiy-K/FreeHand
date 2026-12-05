@@ -60,7 +60,7 @@ def test_ledger_blocks_unknown_cost_across_output_roots(tmp_path, monkeypatch):
         {"id": "01", "workflow": "web"}]}))
     monkeypatch.setattr(run, "CASES", cases)
 
-    def prepare(case, variant, slot, rundir, *, dry):
+    def prepare(case, variant, slot, rundir, *, copy_auth):
         rundir.mkdir(parents=True)
         return {"signed_in": True, "repo": str(slot)}
 
@@ -113,7 +113,7 @@ def test_one_delivers_variant_context_and_writes_actual_events(tmp_path, monkeyp
     assert "Web search retrieves public sources" in tasks[1]
 
 
-def test_dry_prepare_never_copies_auth(tmp_path, monkeypatch):
+def test_prepare_can_keep_auth_out_of_fixture_homes(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "private"))
     (tmp_path / "private").mkdir()
     (tmp_path / "private" / "auth.json").write_text("fake credential")
@@ -121,7 +121,7 @@ def test_dry_prepare_never_copies_auth(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "git", lambda *args: "")
     case = {"id": "01", "fixture": {"revision": "fake"}, "checks": []}
     slot, output = tmp_path / "slot", tmp_path / "output"
-    result = run.prepare(case, "A", slot, output, dry=True)
+    result = run.prepare(case, "A", slot, output, copy_auth=False)
     assert result["signed_in"] is False
     assert not (slot / "home" / "auth.json").exists()
 
@@ -134,7 +134,7 @@ def test_reconciles_reservations_and_paces_web_calls_across_outputs(tmp_path, mo
                                  "cases": [{"id": "05", "workflow": "web"}]}))
     monkeypatch.setattr(run, "CASES", cases)
 
-    def prepare(case, variant, slot, rundir, *, dry):
+    def prepare(case, variant, slot, rundir, *, copy_auth):
         rundir.mkdir(parents=True)
         return {"signed_in": True, "repo": str(slot)}
 
@@ -162,24 +162,33 @@ def test_reconciles_reservations_and_paces_web_calls_across_outputs(tmp_path, mo
     assert [entry["cost_usd"] for entry in json.loads((work / "budget.json").read_text())["runs"]] == [1.75] * 2
 
 
-def test_chatgpt_smoke_uses_only_the_plan_auth_route(tmp_path, monkeypatch):
+def test_chatgpt_route_uses_injected_host_store_and_never_falls_back(tmp_path, monkeypatch):
     from freehand.runtime import agent, auth, providers
 
     cfg = run.trial_overrides({"model": "gpt-6.2-sol", "reasoning_effort": "high", "max_cost_usd": 2}, True)
     assert cfg["api_base"] == providers.get(providers.RESPONSES).api_base
-    session = agent.Agent(tmp_path)
+    calls = []
+
+    def access_token(force_refresh):
+        calls.append(force_refresh)
+        if force_refresh:
+            raise auth.NeedLogin("host plan sign-in expired")
+        return "fake-plan-token"
+
+    session = agent.Agent(tmp_path, chatgpt_store=SimpleNamespace(access_token=access_token))
     session.cfg.update(cfg)
-
-    def no_plan(*args, **kwargs):
-        raise auth.NeedLogin("no plan sign-in")
-
-    monkeypatch.setattr(auth.Store, "access_token", no_plan)
     monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    assert session.credentials() == ("fake-plan-token", "chatgpt")
     with pytest.raises(auth.NeedLogin):
-        session.credentials()
+        session.credentials(force_refresh=True)
+    assert calls == [False, True]
 
 
-def test_chatgpt_smoke_is_sandbox_only_and_limited_to_six_runs(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode, slots", [("smoke", 6), ("full", 24)])
+def test_chatgpt_matrix_is_sandbox_only_and_bounded_across_outputs(tmp_path, monkeypatch, mode, slots):
+    from freehand.runtime.auth import Store
+
+    monkeypatch.setattr(Store, "has_login", lambda self: True)
     work = tmp_path / "work"
     monkeypatch.setattr(run, "WORK", work)
     cases = tmp_path / "cases.json"
@@ -193,14 +202,15 @@ def test_chatgpt_smoke_is_sandbox_only_and_limited_to_six_runs(tmp_path, monkeyp
     guest = SimpleNamespace(metadata=lambda: {"sandbox": "test"})
     monkeypatch.setattr(vm_bridge.Guest, "prepare", lambda *args: guest)
 
-    def prepare(case, variant, slot, rundir, *, dry):
+    def prepare(case, variant, slot, rundir, *, copy_auth):
+        assert copy_auth is False
         rundir.mkdir(parents=True)
-        return {"signed_in": True, "repo": str(slot)}
+        return {"signed_in": False, "repo": str(slot)}
 
     launched = []
 
     def spawn(case, run, rundir):
-        assert run["chatgpt_smoke"] is True
+        assert run["chatgpt_plan"] == mode
         launched.append(rundir.name)
         (rundir / "meta.json").write_text(json.dumps({
             "status": "done", "cost_known": True, "cost_usd": 0.25, "auth_route": "chatgpt",
@@ -209,12 +219,21 @@ def test_chatgpt_smoke_is_sandbox_only_and_limited_to_six_runs(tmp_path, monkeyp
 
     monkeypatch.setattr(run, "prepare", prepare)
     monkeypatch.setattr(run, "spawn", spawn)
-    args = SimpleNamespace(dry=False, provider_limit_confirmed=False, chatgpt_smoke=True, sandbox=None,
+    args = SimpleNamespace(dry=False, provider_limit_confirmed=False, chatgpt_plan=mode, sandbox=None,
                            cases=[], variants=[], out=str(tmp_path / "a"))
     assert run.run_all(args) == 2
     args.sandbox = "test"
+    work.mkdir()
+    if mode == "full":
+        run.save_ledger(work / "budget.json", {"cap_usd": 50, "runs": [
+            {"chatgpt_smoke": True, "state": "complete", "cost_usd": 0.1} for _ in range(6)
+        ]})
     assert run.run_all(args) == 0
-    assert launched == ["01-A", "01-B", "05-A", "05-B", "09-A", "09-B"]
+    if mode == "smoke":
+        assert launched == ["01-A", "01-B", "05-A", "05-B", "09-A", "09-B"]
+    else:
+        assert launched == [f"{i:02}-{arm}" for i in range(1, 13) for arm in ("AB" if i % 2 else "BA")]
+    assert run.run_all(args) == 0
     args.out = str(tmp_path / "b")
     assert run.run_all(args) == 3
-    assert len(launched) == 6
+    assert len(launched) == slots

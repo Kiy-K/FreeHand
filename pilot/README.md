@@ -37,8 +37,8 @@ It does not produce model events. Use a separate output directory for paid trial
 
 ## Live-run gate
 
-Run live only with isolated Bash execution, dedicated credentials, and a verified, enforced provider limit of no
-more than $50 for the entire pilot, including smoke trials, retries, and any restart on another machine. A usage
+Run against a paid API only with isolated Bash execution, dedicated credentials, and a verified, enforced provider
+limit of no more than $50 for the entire pilot, including smoke trials, retries, and any restart on another machine. A usage
 alert or invoice estimate is not a hard limit. Confirm the configured model and pricing before you start. If the
 provider cannot enforce the limit, do not run the paid pilot.
 
@@ -95,21 +95,24 @@ uv run python pilot/score.py pilot/runs/local-smoke
 running until scoring is complete. The usual `--clean` affects host work directories only; dispose of the dedicated
 VM separately when its artifacts are no longer needed.
 
-### ChatGPT-plan smoke test
+### ChatGPT-plan benchmarks
 
-`--chatgpt-smoke` is a separate protocol for a six-trial smoke test, not a way to run the full paid-API pilot.
-Sign in to ChatGPT on the host. The runner allows only ChatGPT plan authentication against OpenAI, never falls
-back to an API key, and selects cases `01`, `05`, and `09` in A-then-B order. The ledger permits six plan trials
-across output roots. The $2 per-run threshold uses list prices and stops after a response takes the estimate over
-the threshold; it is not a cap on provider billing or plan allowance. No failed trial is rerun automatically.
+Sign in to ChatGPT on the host. Both modes use that sign-in without copying it to fixture homes or the VM,
+and neither falls back to an API key. `--chatgpt-smoke` selects cases `01`, `05`, and `09` in A-then-B order.
+`--chatgpt-full` runs all 24 trials, alternating which variant goes first. The ledger limits each mode to its
+own trial count across output roots. Keep `PILOT_WORK` on private, persistent storage if the run must survive a
+reboot. A plan limit or unknown accounting stops the run; no failed trial is rerun automatically.
 
 ```bash
 uv run python pilot/run.py --sandbox NAME --chatgpt-smoke --out pilot/runs/plan-smoke
-uv run python pilot/score.py pilot/runs/plan-smoke
+uv run python pilot/run.py --sandbox NAME --chatgpt-full --out pilot/runs/plan-full
+uv run python pilot/score.py pilot/runs/plan-full
 ```
 
-Treat dollar figures as API-equivalent estimates, not charges. Check [ChatGPT usage](https://chatgpt.com/settings/usage)
-for plan allowance. These six trials alone cannot support a decision about the full workload.
+The $2 per-run threshold uses list prices and can be crossed by a single response before it stops the run.
+Neither that threshold nor the $50 ledger ceiling limits plan allowance. Check
+[ChatGPT usage](https://chatgpt.com/settings/usage) for plan allowance. Report dollar figures as API-equivalent
+estimates, not charges, and keep subscription results separate from paid-API pilot results.
 
 ## Scoring and Notion handoff
 

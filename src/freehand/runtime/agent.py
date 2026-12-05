@@ -701,8 +701,9 @@ class Agent:
     # Session metadata can retain an older version after an upgrade.
     user_agent = f"freehand/{VERSION}"
 
-    def __init__(self, root: Path = H) -> None:
+    def __init__(self, root: Path = H, *, chatgpt_store: _auth.Store | None = None) -> None:
         self.h = root
+        self._chatgpt_store = chatgpt_store
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
         self.out_dir = self.log_dir / "outputs"
@@ -1094,7 +1095,8 @@ class Agent:
             return None, "copilot"
         mode = str(self.cfg.get("auth") or "auto")
         if plan_signs(self.cfg):
-            return _auth.Store().access_token(force_refresh), "chatgpt"
+            store = self._chatgpt_store or _auth.Store()
+            return store.access_token(force_refresh), "chatgpt"
         if mode in ("auto", "api_key"):
             key = _providers.api_key(self.cfg.get("api_key_env") or self.provider.api_key_env)
             if key:
