@@ -148,6 +148,13 @@
           "all": [
             "max_turns"
           ]
+        },
+        {
+          "kind": "file_matches",
+          "file": "docs/config.md",
+          "regex": [
+            "max_turns`?[^.\\n]{1,100}(per run|per user message|per message|each run|each user message)"
+          ]
         }
       ]
     },

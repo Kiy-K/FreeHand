@@ -6,6 +6,9 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Repository-local A/B pilot commands for preparing fixtures, running paired trials, and grading the results.
+
 ### Fixed
 - WebSocket HTTP proxy tunnels bracket IPv6 destination addresses correctly in CONNECT requests.
 - MCP ignores non-object JSON diagnostics on standard output while continuing to read valid protocol replies.

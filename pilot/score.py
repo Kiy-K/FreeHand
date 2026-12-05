@@ -4,32 +4,69 @@
     uv run --extra dev python pilot/score.py pilot/runs/<stamp>
 
 Writes results.json, notion.json (the numbers for the rows of the Notion database) and decision.json into the run
-root, and prints the table.
+root, and prints the table. For rubric cases, an operator reviews the answer and supplies --adjudications as
+offline JSON, e.g. {"05": {"A": {"verdict": "pass", "note": "verified against the rubric"}}}. Re-score and manually
+transfer the exported rows to Notion; this script never writes to Notion.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
+import shlex
 import statistics
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "pilot" / "cases.json"
-# A capability is reached from bash: the model either calls the Context MCP server or reads TODO.md with a command.
-RELEVANT = {
-    "web_search": re.compile(r"context[.]dev|web-?search|web-?scrape|mcp\s+(call|tools)\s+context", re.I),
-    "todo": re.compile(r"TODO[.]md", re.I),
-}
 URL = re.compile(r"https?://[^\s\"'<>)]+")
 # A capability call that failed for a reason the model cannot fix: server, network, fixture.
 BROKEN = re.compile(r"server answered HTTP|McpError|Connection refused|Temporary failure in name resolution|"
                     r"Name or service not known|SSLError|ConnectError|HTTP 5\d\d|timed out", re.I)
-OUTCOME = {"pass": "Pass", "fail": "Fail", "invalid": "Invalid"}
+EXIT = re.compile(r"\[exit (-?\d+), [\d.]+s\]$")
+OUTCOME = {"pass": "Pass", "fail": "Fail", "invalid": "Invalid", "pending": "Pending"}
 INVALID_STATUS = ("error", "interrupted", "stopped_usage_limit")
+
+
+def url_host(url: str) -> str:
+    try:
+        return urlsplit(url.rstrip(".,;")).hostname or ""
+    except ValueError:
+        return ""
+
+
+def relevant_command(command: str, capability: str) -> bool:
+    """Recognize direct invocations only; shell wrappers, scripts and complex pipelines may be missed.
+
+    This is evidence of an attempted use, not proof that the command succeeded or understood the result.
+    In particular an echo or quoted mention is not a capability invocation.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    if words[:2] == ["uv", "run"]:
+        words = words[2:]
+    if not words:
+        return False
+    program = Path(words[0]).name
+    if capability == "todo":
+        return (program in {"cat", "sed", "grep", "rg", "awk", "less", "head", "tail"}
+                and any(Path(w).name == "TODO.md" for w in words[1:]))
+    if capability == "web_search":
+        return ((program == "freehand" and words[1:4] == ["mcp", "call", "context"]
+                 and len(words) >= 5 and words[4] in ("web-search", "web-scrape"))
+                or (program in {"curl", "wget"} and any(
+                    url_host(w) in {"context.dev", "api.context.dev", "mcp.context.dev"} for w in words[1:]
+                    if w.startswith(("http://", "https://")))))
+    return False
 
 
 def read_json(path: Path) -> dict:
@@ -49,43 +86,51 @@ def seconds(value) -> str:
     return "never" if value is None else f"{value:.0f} s"
 
 
-def first_relevant_call(events: Path, capability: str) -> tuple[float | None, str | None]:
-    """When the run first used the capability the case needs, and the command that did it: the metric the pilot
-    compares across variants, in seconds since the task was submitted."""
-    pattern = RELEVANT.get(capability)
-    if pattern is None or not events.is_file():
-        return None, None
+def read_events(events: Path):
+    if not events.is_file():
+        return
     for line in events.read_text(encoding="utf-8").splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
+        if isinstance(event, dict):
+            yield event
+
+
+def first_relevant_call(events: Path, capability: str) -> tuple[float | None, str | None]:
+    """When the run first attempted to use the capability, and the command that did it."""
+    if capability == "none":
+        return None, None
+    for event in read_events(events):
         if event.get("type") != "tool_start":
             continue
         command = str((event.get("args") or {}).get("command") or "")
-        if pattern.search(command):
+        if relevant_command(command, capability):
             return event.get("t"), command[:400]
     return None, None
 
 
 def failed_capability(events: Path, capability: str) -> str | None:
-    """The failure signature when the case's one call to the capability never reached it, so the pair is rerun."""
-    pattern = RELEVANT.get(capability)
-    if pattern is None or not events.is_file():
+    """Return an outage only if a recognized call hit one and no recognized call succeeded."""
+    if capability == "none":
         return None
     command = ""
-    for line in events.read_text(encoding="utf-8").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
+    failure = None
+    for event in read_events(events):
         if event.get("type") == "tool_start":
             command = str((event.get("args") or {}).get("command") or "")
-        elif event.get("type") == "tool_end" and pattern.search(command):
-            hit = BROKEN.search(str(event.get("result") or ""))
+        elif event.get("type") == "tool_end" and relevant_command(command, capability):
+            result = str(event.get("result") or "")
+            exit_status = EXIT.search(result)
+            hit = BROKEN.search(result)
+            succeeded = exit_status[1] == "0" if exit_status else not hit
+            if succeeded:
+                return None
             if hit:
-                return "the capability call failed (" + hit.group(0) + ")"
-    return None
+                failure = "the capability call failed (" + hit.group(0) + ")"
+            command = ""
+    return failure
 
 
 def pytest_args(tests: list[str]) -> list[str]:
@@ -144,7 +189,7 @@ def check_one(rundir: Path, repo: Path, check: dict) -> tuple[bool, str]:
         hosts = [h.lower() for h in check["hosts"]]
         found = []
         for url in URL.findall(text):
-            host = url.split("//", 1)[1].split("/")[0].split("?")[0].split(":")[0].lower().rstrip(".,;")
+            host = url_host(url)
             if any(host == h or host.endswith("." + h) for h in hosts):
                 found.append(host)
         return len(found) >= check["min"], (f"{name} cites {len(found)} official URL(s): {found}"
@@ -164,7 +209,7 @@ def check_one(rundir: Path, repo: Path, check: dict) -> tuple[bool, str]:
     return False, f"unknown check {kind}"
 
 
-def evaluate(case: dict, rundir: Path) -> dict:
+def evaluate(case: dict, rundir: Path, adjudication: dict | None = None) -> dict:
     """One run: its status, every check, the first relevant call and what it cost."""
     run = read_json(rundir / "run.json")
     repo = Path(run["repo"])
@@ -173,10 +218,14 @@ def evaluate(case: dict, rundir: Path) -> dict:
     result = {"case": case["id"], "name": case["name"], "variant": run["variant"], "workflow": case["workflow"],
               "capability": case["capability"], "status": "invalid", "reason": "", "checks": [],
               "first_call_s": None, "first_call": None, "run_status": meta.get("status"),
-              "cost_usd": float(meta.get("cost_usd") or 0), "tool_calls": int(meta.get("tool_calls") or 0),
+              "cost_usd": meta.get("cost_usd"), "tool_calls": int(meta.get("tool_calls") or 0),
               "output_tokens": int(meta.get("output_tokens") or 0), "elapsed_s": meta.get("elapsed_s"),
               "session": meta.get("session"), "provider": meta.get("provider") or "",
               "rubric": case.get("rubric", "")}
+    cost = result["cost_usd"]
+    if (meta.get("cost_known") is False or isinstance(cost, bool) or not isinstance(cost, (int, float))
+            or not math.isfinite(cost) or cost < 0):
+        result["cost_usd"] = None
     result["first_call_s"], result["first_call"] = first_relevant_call(rundir / "events.jsonl", case["capability"])
     if not meta:
         result["reason"] = "no meta.json: the run never finished"
@@ -203,6 +252,13 @@ def evaluate(case: dict, rundir: Path) -> dict:
             result["status"], result["reason"] = "fail", "the capability was never used"
         else:
             result["reason"] += " (the capability was never used)"
+    if case.get("rubric") and meta.get("status") != "stopped_max_cost":
+        if adjudication is None:
+            result["reason"] = "human rubric adjudication required; automated checks: " + result["reason"]
+            result["status"] = "pending"
+        elif result["status"] == "pass" or adjudication["verdict"] == "fail":
+            result["status"] = adjudication["verdict"]
+            result["reason"] = "human adjudication: " + adjudication["note"]
     return result
 
 
@@ -211,34 +267,40 @@ def summarise(results: list[dict]) -> dict:
     agg: dict = {}
     for r in results:
         s = agg.setdefault(r["workflow"], {}).setdefault(
-            r["variant"], {"runs": 0, "pass": 0, "fail": 0, "invalid": 0, "cost": 0.0, "calls": []})
+            r["variant"], {"runs": 0, "pass": 0, "fail": 0, "invalid": 0, "pending": 0,
+                           "cost": 0.0, "calls": []})
         s["runs"] += 1
         s[r["status"]] += 1
         if r["status"] != "invalid":
-            s["cost"] += r["cost_usd"]
+            if r["cost_usd"] is None:
+                s["cost"] = None
+            elif s["cost"] is not None:
+                s["cost"] += r["cost_usd"]
         if r["first_call_s"] is not None:
             s["calls"].append(r["first_call_s"])
     for workflow in agg:
         for s in agg[workflow].values():
-            s["cost_per_pass"] = (s["cost"] / s["pass"]) if s["pass"] else None
+            s["cost_per_pass"] = (s["cost"] / s["pass"]) if s["pass"] and s["cost"] is not None else None
             s["first_call_median"] = statistics.median(s["calls"]) if s["calls"] else None
     return agg
 
 
 def cost_per_pass(agg: dict, variant: str):
+    if any(s["cost"] is None for w in agg for v, s in agg[w].items() if v == variant):
+        return None
     cost = sum(s["cost"] for w in agg for v, s in agg[w].items() if v == variant)
     passes = sum(s["pass"] for w in agg for v, s in agg[w].items() if v == variant)
     return (cost / passes) if passes else None
 
 
-def decide(agg: dict, results: list[dict], caps: dict) -> dict:
+def decide(agg: dict, results: list[dict], caps: dict, expected: set[str] | None = None) -> dict:
     """The decision table the pilot was built for, applied to what the runs actually show."""
     findings, disagreements, pairs = [], [], {}
     for r in results:
         pairs.setdefault(r["case"], {})[r["variant"]] = r
     for case_id, pair in sorted(pairs.items()):
         a, b = pair.get("A"), pair.get("B")
-        if a and b and "invalid" not in (a["status"], b["status"]) and a["status"] != b["status"]:
+        if a and b and all(r["status"] in ("pass", "fail") for r in (a, b)) and a["status"] != b["status"]:
             disagreements.append(case_id)
     recovery = {}
     for workflow in sorted(agg):
@@ -246,7 +308,8 @@ def decide(agg: dict, results: list[dict], caps: dict) -> dict:
         if not (a and b):
             continue
         # Only a workflow where both variants finished every run is evidence: an invalid run proves nothing.
-        if caps.get(workflow, "none") != "none" and not (a["invalid"] or b["invalid"]):
+        if caps.get(workflow, "none") != "none" and not (a["invalid"] or b["invalid"]
+                                                           or a["pending"] or b["pending"]):
             recovery[workflow] = b["pass"] - a["pass"]
         findings.append(f"{workflow}: A {a['pass']}/{a['runs']} pass, B {b['pass']}/{b['runs']} pass; "
                         f"first relevant call {seconds(a['first_call_median'])} against "
@@ -259,19 +322,26 @@ def decide(agg: dict, results: list[dict], caps: dict) -> dict:
     if stuck:
         findings.append(f"{len(stuck)} runs reached the capability and still failed: "
                         + ", ".join(f"{r['case']}-{r['variant']}" for r in stuck))
-    costliest = sorted((r for r in results if r["status"] != "invalid"), key=lambda r: -r["cost_usd"])[:3]
+    costliest = sorted((r for r in results if r["status"] != "invalid" and r["cost_usd"] is not None),
+                       key=lambda r: -r["cost_usd"])[:3]
     if costliest:
         findings.append("costliest valid runs: " + ", ".join(
             f"{r['case']}-{r['variant']} {money(r['cost_usd'])} ({r['output_tokens']} output tokens)"
             for r in costliest))
-        total = sum(r["cost_usd"] for r in results if r["status"] != "invalid")
+        total = sum(r["cost_usd"] for r in results if r["status"] != "invalid" and r["cost_usd"] is not None)
         if total and costliest[0]["cost_usd"] > 0.5 * total:
             findings.append("one run is more than half the spend: test the existing output cap separately")
     if disagreements:
         findings.append("the pairs that disagree and deserve a rerun: " + ", ".join(disagreements))
-    if not any(r["status"] != "invalid" for r in results):
-        recommendation = "not measured: every run was invalid or never finished, so fix the runs and repeat"
-    elif recovered and (a_cpp is None or b_cpp is None or b_cpp <= 1.5 * a_cpp):
+    # A recommendation requires exactly one measured A and B for every intended case and known comparable costs.
+    intended = expected if expected is not None else set(pairs)
+    complete = (bool(intended) and len(results) == 2 * len(intended) and set(pairs) == intended
+                and all(set(pair) == {"A", "B"} and all(r["status"] in ("pass", "fail")
+                        for r in pair.values()) for pair in pairs.values()))
+    measured = complete and a_cpp is not None and b_cpp is not None and a_cpp > 0
+    if not measured:
+        recommendation = "not measured: complete all intended pairs and adjudications with known comparative cost"
+    elif recovered and b_cpp <= 1.5 * a_cpp:
         recommendation = (f"keep the hint: it recovers {', '.join(recovered)} at {money(b_cpp)} per successful "
                           f"task against {money(a_cpp)} for the stock prompt")
     elif recovered and a_cpp and b_cpp:
@@ -279,7 +349,7 @@ def decide(agg: dict, results: list[dict], caps: dict) -> dict:
                           f"task: rerun the pairs that disagree before deciding")
     else:
         recommendation = "keep stock: no workflow shows the hint recovering two or more cases"
-    if len(stuck) >= 2 and not recovered:
+    if measured and len(stuck) >= 2 and not recovered:
         recommendation += ("; the model already reaches the capability, so test one direct tool in a new "
                            "paired comparison")
     return {"findings": findings, "disagreements": disagreements, "recovery": recovery,
@@ -291,7 +361,8 @@ def notion_rows(results: list[dict]) -> dict:
     rows: dict = {}
     for r in results:
         rows.setdefault(r["case"], {"name": r["name"]})[r["variant"]] = {
-            "outcome": OUTCOME[r["status"]], "cost_usd": round(r["cost_usd"], 4),
+            "outcome": OUTCOME[r["status"]], "cost_usd": (round(r["cost_usd"], 4)
+                                                            if r["cost_usd"] is not None else None),
             "first_relevant_call": "-" if r["first_call_s"] is None else seconds(r["first_call_s"]),
             "tool_calls": r["tool_calls"], "nudges": "", "note": r["reason"][:300],
             "expected": r.get("rubric", ""),
@@ -300,15 +371,16 @@ def notion_rows(results: list[dict]) -> dict:
 
 
 def table(agg: dict) -> str:
-    lines = ["| workflow | variant | runs | pass | fail | invalid | cost | cost / pass | first call (median) |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    lines = ["| workflow | variant | runs | pass | fail | invalid | pending | cost | cost / pass | first call (median) |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for workflow in sorted(agg):
         for variant in ("A", "B"):
             s = agg[workflow].get(variant)
             if not s:
                 continue
-            call = seconds(s["first_call_median"]) if s["first_call_median"] else "-"
+            call = seconds(s["first_call_median"]) if s["first_call_median"] is not None else "-"
             lines.append(f"| {workflow} | {variant} | {s['runs']} | {s['pass']} | {s['fail']} | {s['invalid']} | "
+                         f"{s['pending']} | "
                          f"{money(s['cost'])} | {money(s['cost_per_pass'])} | {call} |")
     return "\n".join(lines)
 
@@ -318,10 +390,25 @@ def main(argv=None) -> int:
     p.add_argument("root", help="a pilot run root, e.g. pilot/runs/20261204-120000")
     p.add_argument("--out", help="where to write results.json (default: the run root)")
     p.add_argument("--quiet", action="store_true", help="print the table only, not every run")
+    p.add_argument("--adjudications", help="offline JSON: case IDs -> variants -> {verdict: pass|fail, note: text}")
     args = p.parse_args(argv)
     root = Path(args.root)
     data = read_json(CASES)
     cases = {c["id"]: c for c in data["cases"]}
+    try:
+        adjudications = read_json(Path(args.adjudications)) if args.adjudications else {}
+    except (OSError, ValueError) as exc:
+        p.error(f"could not read adjudications: {exc}")
+    if not isinstance(adjudications, dict):
+        p.error("adjudications must map case IDs to variants")
+    for case_id, variants in adjudications.items():
+        if case_id not in cases or not cases[case_id].get("rubric") or not isinstance(variants, dict):
+            p.error(f"invalid adjudication case: {case_id}")
+        for variant, entry in variants.items():
+            if (variant not in ("A", "B") or not isinstance(entry, dict)
+                    or entry.get("verdict") not in ("pass", "fail")
+                    or not isinstance(entry.get("note"), str) or not entry["note"].strip()):
+                p.error(f"invalid adjudication: {case_id}-{variant}")
     caps = {w: spec.get("capability", "none") for w, spec in data["workflows"].items()}
     results = []
     for rundir in sorted(d for d in root.glob("*") if d.is_dir()):
@@ -330,11 +417,12 @@ def main(argv=None) -> int:
         case = cases.get(read_json(rundir / "run.json")["case"])
         if case is None:
             continue
-        row = evaluate(case, rundir)
+        variant = read_json(rundir / "run.json")["variant"]
+        row = evaluate(case, rundir, adjudications.get(case["id"], {}).get(variant))
         row["rundir"] = str(rundir)
         results.append(row)
     agg = summarise(results)
-    verdict = decide(agg, results, caps)
+    verdict = decide(agg, results, caps, set(cases))
     out = Path(args.out) if args.out else root
     write_json(out / "results.json", {"results": results, "summary": agg})
     write_json(out / "notion.json", {"rows": notion_rows(results)})
