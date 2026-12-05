@@ -1,0 +1,14 @@
+tests/test_brand_assets.py
+  h_d4ab9f1aac28da 69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b926d4a9d7344dbb6773c737c0be07d6842a9572",
+  "prompts": {},
+  "humans": {
+    "h_d4ab9f1aac28da": {
+      "author": "Kiy-K <tannguyenkhoitruong@gmail.com>"
+    }
+  }
+}
