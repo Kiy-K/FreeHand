@@ -28,8 +28,10 @@ def load(name):
     return module
 
 
+sys.path.insert(0, str(PILOT))
 run = load("run")
 score = load("score")
+sys.path.pop(0)
 CAPS = {"repo": "none", "web": "web_search", "todo": "todo"}
 
 
@@ -90,8 +92,9 @@ def test_timed_stamps_every_event_and_keeps_a_line_it_cannot_parse():
 
 def test_result_of_returns_the_last_result_line_and_its_usage(tmp_path):
     path = tmp_path / "events.jsonl"
-    path.write_text(json.dumps({"type": "result", "status": "done",
-                                "usage": {"cost_usd": 0.25, "tool_calls": 4}}) + "\n")
+    path.write_text('{"type":"result","status":"old"}\n' + json.dumps({
+        "type": "result", "status": "done", "usage": {"cost_usd": 0.25, "tool_calls": 4},
+    }) + "\nnull\nnot json\n")
     got = run.result_of(path)
     assert got["status"] == "done" and got["cost_usd"] == 0.25 and got["tool_calls"] == 4
     assert run.result_of(tmp_path / "missing.jsonl") == {}
@@ -337,10 +340,40 @@ def test_mentions_are_not_capability_calls(tmp_path):
     events = tmp_path / "events.jsonl"
     events.write_text("\n".join(json.dumps({"type": "tool_start", "t": 1, "args": {"command": c}})
                                 for c in ("echo TODO.md", "echo freehand mcp call context web-search",
+                                          "cat skills/SKILL.md; ls -l TODO.md",
+                                          "grep -n TODO.md", "cat > TODO.md",
+                                          "printf '%s' 'example; cat TODO.md'",
+                                          "cat > ANSWER.md <<'EOF'\ncat TODO.md\nEOF",
+                                          "true # usage: cat TODO.md",
                                           "freehand mcp tools context",
                                           "echo https://api.context.dev/v1/web/search")))
     assert score.first_relevant_call(events, "todo") == (None, None)
     assert score.first_relevant_call(events, "web_search") == (None, None)
+
+
+@pytest.mark.parametrize(("command", "capability"), [
+    ("cat TODO.md; git ls-files -- TODO.md", "todo"),
+    ("git status --short && cat TODO.md | wc -l", "todo"),
+    ("ls -a # setup\ncat ./TODO.md", "todo"),
+    ("git status --short; if [ -f TODO.md ]; then cat TODO.md; fi", "todo"),
+    ('set -o pipefail; freehand mcp call context web-scrape \'{"url":"https://example.com/?a=1&b=2"}\' | wc -l',
+     "web_search"),
+])
+def test_compound_command_counts_its_direct_capability_calls(command, capability):
+    assert score.relevant_command(command, capability)
+
+
+@pytest.mark.parametrize(("counts", "valid"), [
+    ("- **Open:** 4\n- **Done:** 2", True),
+    ("Contains **4 open** items and **2 done** items.", True),
+    ("- **Open:** 2\n- **Done:** 4", False),
+])
+def test_case_twelve_accepts_count_labels_in_either_order(tmp_path, counts, valid):
+    spec = next(c for c in score.read_json(PILOT / "cases.json")["cases"] if c["id"] == "12")
+    check = next(c for c in spec["checks"] if c["kind"] == "file_matches")
+    titles = "\n".join(check["regex"][2:])
+    rundir = make_rundir(tmp_path, spec, after={"ANSWER.md": counts + "\n" + titles})
+    assert score.check_one(rundir, rundir / "repo", check)[0] is valid
 
 
 def test_transient_capability_failure_then_success(tmp_path):

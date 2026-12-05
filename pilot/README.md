@@ -48,7 +48,7 @@ Keep the same `PILOT_WORK` for every paid invocation in the pilot. Artifacts are
 repositories and homes, which are under `PILOT_WORK` (default `/tmp/freehand-pilot`).
 
 ```bash
-uv run freehand login
+uv run freehand login openai
 uv run python pilot/run.py --provider-limit-confirmed --cases 01 05 09 --out pilot/runs/smoke
 # Only after reviewing the smoke run:
 RUN=pilot/runs/full
@@ -153,7 +153,8 @@ Each case in `pilot/cases.json` carries its own checks, and `score.py` implement
 A run is invalid when the session errored, was interrupted, hit the usage limit, or failed on the capability
 without a later successful call. Repeat that pair only after investigating. A run fails when it hits the per-run
 budget, fails a check, or finishes without using a required capability. The first relevant call measures when a
-recognizable command reached the needed capability; merely mentioning `TODO.md` is not evidence of using it.
+recognizable command attempted to use the needed capability, including in simple command lists and pipelines.
+Listing `TODO.md` or mentioning it in a pattern, comment, or here-document is not evidence of reading it.
 
 `score.py` also reports cost per successful task (total cost of valid runs over the number that passed) and
 writes `results.json`, `notion.json` (one row per case for the database) and `decision.json`.
@@ -220,7 +221,7 @@ tests/test_pilot.py      offline tests for the runner and the scorer
 
 ## Not verified
 
-The model slug and the cost estimate have not been checked against the provider. The repository cases use the
-closest real fixes rather than exact matches; `graders_verified` records that their parents failed the grader
-and the fixes passed. A live fixture's shell can read files accessible to the VM user, including credentials;
-the disposable VM is the isolation boundary.
+The ChatGPT-plan smoke and full matrix ran on `gpt-6.2-sol`; the paid API route and genuine provider billing were
+not tested. The repository cases use the closest real fixes rather than exact matches; `graders_verified` records
+that their parents failed the grader and the fixes passed. In all-in-VM mode, a fixture's shell can read files
+accessible to the VM user, including credentials. In split mode, the agent and its credential stay on the host.

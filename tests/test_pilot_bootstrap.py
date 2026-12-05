@@ -8,6 +8,8 @@ import pytest
 
 
 BOOTSTRAP = Path(__file__).resolve().parents[1] / "pilot" / "vm" / "bootstrap.sh"
+if not BOOTSTRAP.is_file():
+    pytest.skip("the pilot harness is not shipped here", allow_module_level=True)
 
 
 @pytest.mark.parametrize("revision", ["", "main", "abc123"])

@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,9 +11,15 @@ import pytest
 from fakes import FakeResponses, call, say
 
 
-spec = importlib.util.spec_from_file_location("pilot_runner_safety", Path(__file__).resolve().parents[1] / "pilot/run.py")
+PILOT = Path(__file__).resolve().parents[1] / "pilot"
+if not (PILOT / "run.py").is_file():
+    pytest.skip("the pilot harness is not shipped here", allow_module_level=True)
+
+spec = importlib.util.spec_from_file_location("pilot_runner_safety", PILOT / "run.py")
 run = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(PILOT))
 spec.loader.exec_module(run)
+sys.path.pop(0)
 
 
 @pytest.mark.parametrize("stamp", ["../outside", "/tmp/outside", ".", "20260101-000000/.."])
@@ -52,7 +59,18 @@ def test_live_launch_requires_provider_limit_acknowledgment(tmp_path, monkeypatc
     assert run.run_all(SimpleNamespace(dry=False, provider_limit_confirmed=False)) == 2
 
 
+def test_paid_launch_refuses_subscription_only_auth(tmp_path, monkeypatch):
+    from freehand.runtime import auth, providers
+
+    monkeypatch.setattr(auth.Store, "has_login", lambda self: True)
+    monkeypatch.setattr(providers, "api_key", lambda name: None)
+    monkeypatch.setattr(run, "WORK", tmp_path / "work")
+    assert run.run_all(SimpleNamespace(dry=False, provider_limit_confirmed=True, cases=[], variants=[])) == 2
+    assert not run.WORK.exists()
+
+
 def test_ledger_blocks_unknown_cost_across_output_roots(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
     work = tmp_path / "work"
     monkeypatch.setattr(run, "WORK", work)
     cases = tmp_path / "cases.json"
@@ -89,14 +107,13 @@ def test_one_delivers_variant_context_and_writes_actual_events(tmp_path, monkeyp
     monkeypatch.chdir(Path.cwd())
     server = FakeResponses([[call("bash", 1, command="printf pilot")], [say("done")]] * 2)
     try:
+        overrides = run.trial_overrides
+        monkeypatch.setattr(run, "trial_overrides", lambda *args: {**overrides(*args), "api_base": server.url})
         for variant in ("A", "B"):
             root = tmp_path / variant
             root.mkdir()
             home = root / "home"
             shutil.copytree(run.HOMES / variant, home)
-            config_path = home / "config.json"
-            config = json.loads(config_path.read_text())
-            config_path.write_text(json.dumps({**config, "api_base": server.url}))
             (root / "run.json").write_text(json.dumps({"home": str(home), "repo": str(root), "revision": "fake"}))
             assert run.one("01", variant, root) == 0
             events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
@@ -127,6 +144,7 @@ def test_prepare_can_keep_auth_out_of_fixture_homes(tmp_path, monkeypatch):
 
 
 def test_reconciles_reservations_and_paces_web_calls_across_outputs(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
     work = tmp_path / "work"
     monkeypatch.setattr(run, "WORK", work)
     cases = tmp_path / "cases.json"
@@ -144,7 +162,9 @@ def test_reconciles_reservations_and_paces_web_calls_across_outputs(tmp_path, mo
         ledger = json.loads((work / "budget.json").read_text())
         assert ledger["runs"][-1]["state"] == "reserved"
         launches.append(rundir)
-        (rundir / "meta.json").write_text(json.dumps({"status": "done", "cost_known": True, "cost_usd": 1.75}))
+        (rundir / "meta.json").write_text(json.dumps({
+            "status": "done", "cost_known": True, "cost_usd": 1.75, "auth_route": "api_key",
+        }))
         return 0
 
     waits = []

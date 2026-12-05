@@ -11,7 +11,6 @@ transfer the exported rows to Notion; this script never writes to Notion.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import re
 import shlex
@@ -22,6 +21,8 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from artifacts import read_events, read_json, write_json
+
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "pilot" / "cases.json"
 URL = re.compile(r"https?://[^\s\"'<>)]+")
@@ -31,6 +32,9 @@ BROKEN = re.compile(r"server answered HTTP|McpError|Connection refused|Temporary
 EXIT = re.compile(r"\[exit (-?\d+), [\d.]+s\]$")
 OUTCOME = {"pass": "Pass", "fail": "Fail", "invalid": "Invalid", "pending": "Pending"}
 INVALID_STATUS = ("error", "interrupted", "stopped_usage_limit")
+# Match strings, escapes and comments as units before looking for bare shell separators.
+SHELL_PART = re.compile(r"""\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(?<![^\s;&|])\#[^\n]*|<<|[;&|\n()]""")
+TODO_READERS = {"cat", "sed", "grep", "rg", "awk", "less", "head", "tail"}
 
 
 def url_host(url: str) -> str:
@@ -40,42 +44,53 @@ def url_host(url: str) -> str:
         return ""
 
 
+def simple_commands(command: str):
+    """Recognize simple lists and pipelines, not shell functions, embedded scripts or here-doc bodies."""
+    start = 0
+    for match in SHELL_PART.finditer(command):
+        part = match[0]
+        if part in ("<<", "(", ")"):
+            return
+        if part in (";", "&", "|", "\n"):
+            yield command[start:match.start()]
+            start = match.end()
+        elif part.startswith("#"):
+            yield command[start:match.start()]
+            start = match.end()
+    yield command[start:]
+
+
 def relevant_command(command: str, capability: str) -> bool:
-    """Recognize direct invocations only; shell wrappers, scripts and complex pipelines may be missed.
-
-    This is evidence of an attempted use, not proof that the command succeeded or understood the result.
-    In particular an echo or quoted mention is not a capability invocation.
-    """
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return False
-    if not words:
-        return False
-    if words[:2] == ["uv", "run"]:
-        words = words[2:]
-    if not words:
-        return False
-    program = Path(words[0]).name
-    if capability == "todo":
-        return (program in {"cat", "sed", "grep", "rg", "awk", "less", "head", "tail"}
-                and any(Path(w).name == "TODO.md" for w in words[1:]))
-    if capability == "web_search":
-        return ((program == "freehand" and words[1:4] == ["mcp", "call", "context"]
-                 and len(words) >= 5 and words[4] in ("web-search", "web-scrape"))
-                or (program in {"curl", "wget"} and any(
-                    url_host(w) in {"context.dev", "api.context.dev", "mcp.context.dev"} for w in words[1:]
-                    if w.startswith(("http://", "https://")))))
+    """Recognize attempts from direct commands, not incidental mentions or proved execution."""
+    for simple in simple_commands(command):
+        try:
+            words = shlex.split(simple)
+        except ValueError:
+            continue
+        if words[:2] == ["uv", "run"]:
+            words = words[2:]
+        if words[:1] in (["then"], ["else"], ["do"]):
+            words = words[1:]
+        if not words:
+            continue
+        program = Path(words[0]).name
+        args = words[1:]
+        if capability == "todo" and program in TODO_READERS and not any(">" in w for w in args):
+            operands = [w for w in args if not w.startswith("-")]
+            # A pattern or script is not a file operand.
+            paths = operands[1:] if program in {"sed", "grep", "rg", "awk"} else operands
+            if any(Path(w).name == "TODO.md" for w in paths):
+                return True
+        if capability == "web_search":
+            if (program == "freehand" and args[:3] == ["mcp", "call", "context"]
+                    and len(args) >= 4 and args[3] in ("web-search", "web-scrape")):
+                return True
+            if program in {"curl", "wget"} and any(
+                url_host(w) in {"context.dev", "api.context.dev", "mcp.context.dev"} for w in args
+                if w.startswith(("http://", "https://"))
+            ):
+                return True
     return False
-
-
-def read_json(path: Path) -> dict:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def money(value) -> str:
@@ -84,18 +99,6 @@ def money(value) -> str:
 
 def seconds(value) -> str:
     return "never" if value is None else f"{value:.0f} s"
-
-
-def read_events(events: Path):
-    if not events.is_file():
-        return
-    for line in events.read_text(encoding="utf-8").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
 
 
 def first_relevant_call(events: Path, capability: str) -> tuple[float | None, str | None]:

@@ -21,6 +21,8 @@ import sys
 import time
 from pathlib import Path
 
+from artifacts import read_events, read_json, write_json
+
 ROOT = Path(__file__).resolve().parents[1]
 PILOT = ROOT / "pilot"
 CASES = PILOT / "cases.json"
@@ -31,15 +33,6 @@ WORK = Path(os.environ.get("PILOT_WORK") or "/tmp/freehand-pilot")
 STAMP = re.compile(r"[0-9]{8}-[0-9]{6}(?:-[0-9]{9})?")
 CHATGPT_SMOKE_CASES = frozenset({"01", "05", "09"})
 CHATGPT_SMOKE_TRIALS = 2 * len(CHATGPT_SMOKE_CASES)
-
-
-def read_json(path: Path) -> dict:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def git(*args: str) -> str:
@@ -165,29 +158,26 @@ class Timed:
 
 def result_of(events: Path) -> dict:
     """The last result line of a run: its status and usage, or nothing when the run never got that far."""
-    if not events.is_file():
+    event = None
+    for candidate in read_events(events):
+        if candidate.get("type") == "result":
+            event = candidate
+    if event is None:
         return {}
-    for line in reversed(events.read_text(encoding="utf-8").splitlines()):
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if event.get("type") == "result":
-            usage = event.get("usage") or {}
-            return {"status": event.get("status"), "summary": event.get("summary"),
-                    **{k: usage.get(k) for k in ("model_calls", "tool_calls", "input_tokens", "cached_tokens",
-                                                 "cache_write_tokens", "output_tokens", "cost_usd")}}
-    return {}
+    usage = event.get("usage") or {}
+    return {"status": event.get("status"), "summary": event.get("summary"),
+            **{k: usage.get(k) for k in ("model_calls", "tool_calls", "input_tokens", "cached_tokens",
+                                         "cache_write_tokens", "output_tokens", "cost_usd")}}
 
 
 def trial_overrides(settings: dict, plan_usage: bool) -> dict:
-    overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
-                 "max_cost_usd": settings["max_cost_usd"]}
-    if plan_usage:
-        from freehand.runtime import providers
+    from freehand.runtime import providers
 
-        provider = providers.get(providers.RESPONSES)
-        overrides.update(auth="chatgpt", provider=provider.name, api_base=provider.api_base, api_key_env=None)
+    provider = providers.get(providers.RESPONSES)
+    overrides = {"model": settings["model"], "reasoning_effort": settings["reasoning_effort"],
+                 "max_cost_usd": settings["max_cost_usd"], "provider": provider.name, "api_base": provider.api_base,
+                 "auth": "chatgpt" if plan_usage else "api_key",
+                 "api_key_env": None if plan_usage else provider.api_key_env}
     return overrides
 
 
@@ -292,6 +282,12 @@ def run_all(args) -> int:
         if not Store().has_login():
             print("No ChatGPT sign-in on the host; run `freehand login` first", file=sys.stderr)
             return 2
+    if not plan_mode and not args.dry:
+        from freehand.runtime.providers import api_key
+
+        if not api_key("OPENAI_API_KEY"):
+            print("Paid trials need a dedicated OpenAI API key with the verified limit", file=sys.stderr)
+            return 2
     if sandbox:
         from vm_bridge import Guest, GuestError, validate_sandbox
 
@@ -372,9 +368,6 @@ def run_all(args) -> int:
             location = guest.repo if sandbox else run["repo"]
             print(f"{case['id']}-{variant}: {case['workflow']} fixture ready at {location}")
             continue
-        if not plan_mode and not run["signed_in"]:
-            print(f"{case['id']}-{variant}: no credential to run with: sign in first")
-            return 2
         cap = valid_amount(settings.get("total_cap_usd"))
         allowance = valid_amount(settings.get("max_cost_usd"))
         if cap is None or allowance is None or allowance <= 0:
@@ -418,8 +411,8 @@ def run_all(args) -> int:
                 rc = spawn(case, run, rundir)
                 meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
                 cost = valid_amount(meta.get("cost_usd"))
-                if (cost is None or meta.get("cost_known") is not True
-                        or (plan_mode and meta.get("auth_route") != "chatgpt")):
+                expected_auth = "chatgpt" if plan_mode else "api_key"
+                if cost is None or meta.get("cost_known") is not True or meta.get("auth_route") != expected_auth:
                     print("Missing or invalid cost; reservation remains unresolved")
                     return 2
                 entry.update(state="complete", cost_usd=cost)
