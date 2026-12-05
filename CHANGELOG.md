@@ -6,7 +6,15 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Repository-local A/B pilot commands for preparing fixtures, running paired trials, and grading the results.
+- The pilot can keep model sessions on the host and run Bash and repository graders in a local microVM.
+- A six-trial ChatGPT-plan pilot smoke test reports API-equivalent estimates without falling back to an API key.
+- Run the full A/B matrix on a ChatGPT plan in the local VM, using the host sign-in without copying credentials.
+
 ### Fixed
+- Desktop packaging uses an Electron Builder release with a patched `glob` dependency.
+- Pilot grading recognizes capability calls in compound commands and accepts labeled Todo counts.
 - WebSocket HTTP proxy tunnels bracket IPv6 destination addresses correctly in CONNECT requests.
 - MCP ignores non-object JSON diagnostics on standard output while continuing to read valid protocol replies.
 - MCP tool discovery reports cyclic or incomplete pagination instead of returning duplicate or truncated tool lists.

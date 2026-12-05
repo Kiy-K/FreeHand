@@ -28,8 +28,10 @@ def load(name):
     return module
 
 
+sys.path.insert(0, str(PILOT))
 run = load("run")
 score = load("score")
+sys.path.pop(0)
 CAPS = {"repo": "none", "web": "web_search", "todo": "todo"}
 
 
@@ -57,7 +59,7 @@ def make_rundir(tmp_path, spec, *, variant="A", before=None, after=None, events=
     return rundir
 
 
-def res(case_id, variant, workflow, capability, status, cost=0.1, first=None):
+def scored_run(case_id, variant, workflow, capability, status, cost=0.1, first=None):
     return {"case": case_id, "name": case_id, "variant": variant, "workflow": workflow, "capability": capability,
             "status": status, "reason": "", "checks": [], "first_call_s": first,
             "first_call": "used" if first is not None else None, "cost_usd": cost, "tool_calls": 1,
@@ -77,15 +79,6 @@ def test_tracked_files_is_every_file_a_check_reads():
     assert run.tracked_files(spec) == ["ANSWER.md", "TODO.md", "docs/config.md"]
 
 
-def test_spent_sums_the_runs_it_has_already_paid_for(tmp_path):
-    root = tmp_path / "runs"
-    for name, cost in (("01-A", 0.4), ("01-B", 0.6)):
-        (root / name).mkdir(parents=True)
-        (root / name / "meta.json").write_text(json.dumps({"cost_usd": cost}))
-    (root / "plan.json").write_text("{}")
-    assert run.spent(root) == pytest.approx(1.0)
-
-
 def test_timed_stamps_every_event_and_keeps_a_line_it_cannot_parse():
     out = io.StringIO()
     sink = run.Timed(out, time.time() - 5)
@@ -99,8 +92,9 @@ def test_timed_stamps_every_event_and_keeps_a_line_it_cannot_parse():
 
 def test_result_of_returns_the_last_result_line_and_its_usage(tmp_path):
     path = tmp_path / "events.jsonl"
-    path.write_text(json.dumps({"type": "result", "status": "done",
-                                "usage": {"cost_usd": 0.25, "tool_calls": 4}}) + "\n")
+    path.write_text('{"type":"result","status":"old"}\n' + json.dumps({
+        "type": "result", "status": "done", "usage": {"cost_usd": 0.25, "tool_calls": 4},
+    }) + "\nnull\nnot json\n")
     got = run.result_of(path)
     assert got["status"] == "done" and got["cost_usd"] == 0.25 and got["tool_calls"] == 4
     assert run.result_of(tmp_path / "missing.jsonl") == {}
@@ -120,7 +114,7 @@ def test_first_relevant_call_is_the_first_command_that_uses_the_capability(tmp_p
 
 def test_first_relevant_call_accepts_either_way_the_model_reaches_context(tmp_path):
     events = tmp_path / "events.jsonl"
-    for command in ("freehand mcp tools context", "curl -s https://api.context.dev/v1/web/search"):
+    for command in ("uv run freehand mcp call context web-search", "curl -s https://api.context.dev/v1/web/search"):
         events.write_text(json.dumps({"type": "tool_start", "t": 2.0, "args": {"command": command}}) + "\n")
         assert score.first_relevant_call(events, "web_search")[0] == 2.0
     events.write_text(json.dumps({"type": "tool_start", "t": 2.0, "args": {"command": "cat notes.txt"}}) + "\n")
@@ -222,10 +216,10 @@ def results_for(web_b_cost=0.1):
     rows = []
     for case_id in ("01", "02", "03", "04"):
         for variant in ("A", "B"):
-            rows.append(res(case_id, variant, "repo", "none", "pass"))
+            rows.append(scored_run(case_id, variant, "repo", "none", "pass"))
     for case_id in ("05", "06", "07", "08"):
-        rows.append(res(case_id, "A", "web", "web_search", "fail"))
-        rows.append(res(case_id, "B", "web", "web_search", "pass", cost=web_b_cost, first=5.0))
+        rows.append(scored_run(case_id, "A", "web", "web_search", "fail"))
+        rows.append(scored_run(case_id, "B", "web", "web_search", "pass", cost=web_b_cost, first=5.0))
     return rows
 
 
@@ -244,35 +238,35 @@ def test_decide_asks_for_a_rerun_when_the_hint_costs_far_more():
 
 
 def test_decide_keeps_stock_when_the_hint_recovers_nothing():
-    rows = [res(case_id, variant, "todo", "todo", "pass")
+    rows = [scored_run(case_id, variant, "todo", "todo", "pass")
             for case_id in ("09", "10", "11", "12") for variant in ("A", "B")]
     got = score.decide(score.summarise(rows), rows, CAPS)
     assert got["recommendation"].startswith("keep stock") and not got["recovery"]["todo"]
 
 
 def test_decide_lists_the_pairs_that_disagree():
-    rows = [res("09", "A", "todo", "todo", "pass"), res("09", "B", "todo", "todo", "fail"),
-            res("10", "A", "todo", "todo", "pass"), res("10", "B", "todo", "todo", "pass")]
+    rows = [scored_run("09", "A", "todo", "todo", "pass"), scored_run("09", "B", "todo", "todo", "fail"),
+            scored_run("10", "A", "todo", "todo", "pass"), scored_run("10", "B", "todo", "todo", "pass")]
     got = score.decide(score.summarise(rows), rows, CAPS)
     assert got["disagreements"] == ["09"]
 
 
 def test_decide_offers_one_direct_tool_when_the_model_reaches_the_capability_but_still_fails():
-    rows = [res("09", "A", "todo", "todo", "fail", first=4.0), res("09", "B", "todo", "todo", "fail", first=4.0),
-            res("10", "A", "todo", "todo", "fail", first=4.0), res("10", "B", "todo", "todo", "fail", first=4.0)]
+    rows = [scored_run("09", v, "todo", "todo", "fail", first=4.0) for v in ("A", "B")]
+    rows += [scored_run("10", v, "todo", "todo", "pass", first=4.0) for v in ("A", "B")]
     got = score.decide(score.summarise(rows), rows, CAPS)
     assert "test one direct tool" in got["recommendation"]
 
 
 def test_decide_reports_that_nothing_was_measured_when_every_run_is_invalid():
-    rows = [res("09", "A", "todo", "todo", "invalid"), res("09", "B", "todo", "todo", "invalid")]
+    rows = [scored_run("09", v, "todo", "todo", "invalid") for v in ("A", "B")]
     got = score.decide(score.summarise(rows), rows, CAPS)
     assert got["recommendation"].startswith("not measured")
 
 
 def test_notion_rows_carry_one_outcome_per_variant():
-    rows = [res("09", "A", "todo", "todo", "pass", cost=0.25, first=3.0),
-            res("09", "B", "todo", "todo", "fail", first=None)]
+    rows = [scored_run("09", "A", "todo", "todo", "pass", cost=0.25, first=3.0),
+            scored_run("09", "B", "todo", "todo", "fail", first=None)]
     got = score.notion_rows(rows)
     assert got["09"]["A"]["outcome"] == "Pass" and got["09"]["A"]["first_relevant_call"] == "3 s"
     assert got["09"]["B"]["outcome"] == "Fail" and got["09"]["B"]["first_relevant_call"] == "-"
@@ -340,3 +334,96 @@ def test_every_web_case_carries_the_answer_it_is_judged_against():
     cases = json.loads((PILOT / "cases.json").read_text(encoding="utf-8"))["cases"]
     web = [c for c in cases if c["workflow"] == "web"]
     assert web and all(len(c.get("rubric", "")) > 80 for c in web)
+
+
+def test_mentions_are_not_capability_calls(tmp_path):
+    events = tmp_path / "events.jsonl"
+    events.write_text("\n".join(json.dumps({"type": "tool_start", "t": 1, "args": {"command": c}})
+                                for c in ("echo TODO.md", "echo freehand mcp call context web-search",
+                                          "cat skills/SKILL.md; ls -l TODO.md",
+                                          "grep -n TODO.md", "cat > TODO.md",
+                                          "printf '%s' 'example; cat TODO.md'",
+                                          "cat > ANSWER.md <<'EOF'\ncat TODO.md\nEOF",
+                                          "true # usage: cat TODO.md",
+                                          "freehand mcp tools context",
+                                          "echo https://api.context.dev/v1/web/search")))
+    assert score.first_relevant_call(events, "todo") == (None, None)
+    assert score.first_relevant_call(events, "web_search") == (None, None)
+
+
+@pytest.mark.parametrize(("command", "capability"), [
+    ("cat TODO.md; git ls-files -- TODO.md", "todo"),
+    ("git status --short && cat TODO.md | wc -l", "todo"),
+    ("ls -a # setup\ncat ./TODO.md", "todo"),
+    ("git status --short; if [ -f TODO.md ]; then cat TODO.md; fi", "todo"),
+    ('set -o pipefail; freehand mcp call context web-scrape \'{"url":"https://example.com/?a=1&b=2"}\' | wc -l',
+     "web_search"),
+])
+def test_compound_command_counts_its_direct_capability_calls(command, capability):
+    assert score.relevant_command(command, capability)
+
+
+@pytest.mark.parametrize(("counts", "valid"), [
+    ("- **Open:** 4\n- **Done:** 2", True),
+    ("Contains **4 open** items and **2 done** items.", True),
+    ("- **Open:** 2\n- **Done:** 4", False),
+])
+def test_case_twelve_accepts_count_labels_in_either_order(tmp_path, counts, valid):
+    spec = next(c for c in score.read_json(PILOT / "cases.json")["cases"] if c["id"] == "12")
+    check = next(c for c in spec["checks"] if c["kind"] == "file_matches")
+    titles = "\n".join(check["regex"][2:])
+    rundir = make_rundir(tmp_path, spec, after={"ANSWER.md": counts + "\n" + titles})
+    assert score.check_one(rundir, rundir / "repo", check)[0] is valid
+
+
+def test_transient_capability_failure_then_success(tmp_path):
+    events = tmp_path / "events.jsonl"
+    command = "freehand mcp call context web-search x"
+    events.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "tool_start", "args": {"command": command}},
+        {"type": "tool_end", "result": "HTTP 503\n[exit 1, 0.1s]"},
+        {"type": "tool_start", "args": {"command": "freehand mcp tools context"}},
+        {"type": "tool_end", "result": "tool list\n[exit 0, 0.1s]"},
+    ]))
+    assert score.failed_capability(events, "web_search")
+    with events.open("a") as out:
+        out.write("\n" + "\n".join(json.dumps(e) for e in [
+            {"type": "tool_start", "args": {"command": command}},
+            {"type": "tool_end", "result": "results\n[exit 0, 0.1s]"},
+        ]))
+    assert score.failed_capability(events, "web_search") is None
+
+
+def test_web_requires_offline_adjudication(tmp_path):
+    spec = case(workflow="web", capability="web_search")
+    spec["rubric"] = "Review the answer"
+    events = [{"type": "tool_start", "t": 1, "args": {"command": "freehand mcp call context web-search x"}}]
+    rundir = make_rundir(tmp_path, spec, events=events)
+    assert score.evaluate(spec, rundir)["status"] == "pending"
+    assert score.evaluate(spec, rundir, {"verdict": "fail", "note": "wrong answer"})["status"] == "fail"
+    assert score.evaluate(spec, rundir, {"verdict": "pass", "note": "verified"})["status"] == "pass"
+
+
+def test_recommendation_needs_all_intended_pairs_and_known_cost():
+    rows = [scored_run("01", v, "repo", "none", "pass") for v in ("A", "B")]
+    assert score.decide(score.summarise(rows), rows, CAPS, {"01", "02"})["recommendation"].startswith("not measured")
+    rows[0]["cost_usd"] = None
+    assert score.decide(score.summarise(rows), rows, CAPS, {"01"})["recommendation"].startswith("not measured")
+
+
+def test_case_four_requires_per_run_budget_documentation(tmp_path):
+    spec = next(c for c in json.loads((PILOT / "cases.json").read_text())["cases"] if c["id"] == "04")
+    check = next(c for c in spec["checks"] if c["kind"] == "file_matches")
+    repo = tmp_path / "repo"
+    (repo / "docs").mkdir(parents=True)
+    path = repo / "docs/config.md"
+    path.write_text("max_turns is a session limit.\nUnrelated edit mentioning output per run.\n")
+    assert not score.check_one(tmp_path, repo, check)[0]
+    path.write_text("max_turns limits agent loop iterations per run or user message.\n")
+    assert score.check_one(tmp_path, repo, check)[0]
+
+
+def test_url_host_rejects_userinfo_spoof(tmp_path):
+    rundir = make_rundir(tmp_path, case(), after={"ANSWER.md": "https://openai.com@evil.example/path"})
+    assert not score.check_one(rundir, rundir / "repo",
+                               {"kind": "url_hosts", "file": "ANSWER.md", "hosts": ["openai.com"], "min": 1})[0]

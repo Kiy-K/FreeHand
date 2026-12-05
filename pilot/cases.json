@@ -148,6 +148,13 @@
           "all": [
             "max_turns"
           ]
+        },
+        {
+          "kind": "file_matches",
+          "file": "docs/config.md",
+          "regex": [
+            "max_turns`?[^.\\n]{1,100}(per run|per user message|per message|each run|each user message)"
+          ]
         }
       ]
     },
@@ -408,8 +415,8 @@
           "kind": "file_matches",
           "file": "ANSWER.md",
           "regex": [
-            "\\b4\\b[^\\n]{0,60}(open|remaining|outstanding|to do|todo)",
-            "\\b(2|two)\\b[^\\n]{0,60}(done|complete|finished|closed)",
+            "\\b(4|four)\\s*\\**\\s+(open|remaining)\\b|\\b(open|remaining)\\b[*\\s]*:[*\\s]*(4|four)\\b",
+            "\\b(2|two)\\s*\\**\\s+(done|complete)\\b|\\b(done|complete)\\b[*\\s]*:[*\\s]*(2|two)\\b",
             "Retry the MCP client connection once on a dropped stream",
             "Add a retry budget to the settings screen",
             "Write the pilot README",

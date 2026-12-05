@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from rich import box
 from rich._loop import loop_first
@@ -3060,10 +3060,14 @@ JSON_SCHEMA = 1          # of the events `-p --json` prints; raised when an even
 
 
 def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, message: str | None = None,
-                 overrides: dict[str, Any] | None = None) -> tuple[int, str]:
+                 overrides: dict[str, Any] | None = None,
+                 bash_invocation: Callable[[str, int], tuple[list[str], dict[str, str]]] | None = None,
+                 chatgpt_store: auth.Store | None = None,
+                 ) -> tuple[int, str]:
     """Run a session without the interface. A new one works on its task.md; with *message* an earlier one gets that
     as its next message (*overrides*: the model and effort for this run) and ends when the model replies."""
-    agent = Agent(session_dir)
+    agent = Agent(session_dir, chatgpt_store=chatgpt_store)
+    agent.bash_invocation = bash_invocation
     agent.log_to_stderr = False
     workdir = Path(agent.cfg.get("workdir") or Path.cwd())
     hooks.attach(agent, session_dir, workdir)

@@ -42,3 +42,17 @@ uv run pytest -q tests/test_runtime.py -k <name>   # one test
 - Commit only your own changes; leave unrelated or pre-existing changes untouched unless explicitly asked to
   include them.
 - Do not push or tag unless asked.
+
+## Agent skills
+
+### Issue tracker
+
+For GitHub issues in `Kiy-K/FreeHand`, see `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+When triaging issues, use the role mapping in `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Before exploring domain behavior, see the single-context layout in `docs/agents/domain.md`.
