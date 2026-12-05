@@ -1,0 +1,19 @@
+CHANGELOG.md
+  s_9c3ab0e641c34b::t_7dc4b10c354e5d 16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ee614b2b338ce127b7b7f44d4d22025ce67d122e",
+  "prompts": {},
+  "sessions": {
+    "s_9c3ab0e641c34b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_dbb10692bffegKu6e4eKM0np7O",
+        "model": "sonnet"
+      },
+      "human_author": "Kiy-K <tannguyenkhoitruong@gmail.com>"
+    }
+  }
+}
