@@ -124,11 +124,13 @@ add model tools, change messages, or introduce automatic agent workflows.
   Attachments stay with their original draft when switching conversations and are restored after a reload.
 - The model picker groups **Favorites**, **Recent** and **All models**. The star on a model's row (shown under the
   pointer, and always on a favorite) adds or removes it; Cmd/Ctrl-D does the same for the highlighted model. Recent
-  choices and favorites are local browser preferences, not model configuration or additional API calls. Search,
-  custom model names and reasoning effort remain available.
+  choices and favorites are local browser preferences, kept per connection, not model configuration or additional
+  API calls. Search, custom model names and reasoning effort remain available.
 - On the new-session page with two or more saved connections, the picker also lists the other connections' models
-  in a group under each connection's name. Picking a model there makes that connection the default for new
-  conversations everywhere, as Settings' **Make default** does, and uses the picked model for this conversation.
+  in a group under each connection's name; the default connection's list is then headed with its name and
+  **Default**, and every group puts its own favorites, then its recent models, first. Picking a model there makes
+  that connection the default for new conversations everywhere, as Settings' **Make default** does, and uses the
+  picked model for this conversation.
   For a connection without a default model, the picked model is saved as its default in the same step. Search,
   the arrow keys and stars work across the groups; inside a conversation the picker stays limited to that
   conversation's connection.
