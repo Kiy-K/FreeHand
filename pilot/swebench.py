@@ -48,7 +48,7 @@ DEFAULT_IDS = (
     "pylint-dev__pylint-6903",
     "mwaskom__seaborn-3069",
 )
-STATUS = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (.+?)(?: - .*)?$")
+STATUS = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+(.*)$")
 TEST_FILE = re.compile(r"^diff --git a/(\S+) b/\S+$", re.MULTILINE)
 
 
@@ -177,7 +177,8 @@ class Maritime:
                   f"\"$f\" 2>/dev/null || true; done", timeout=600)
 
     def model_patch(self) -> str:
-        return self.exec("git add -A && git diff --cached --binary", cwd=self.repo, timeout=120).stdout
+        return self.exec("git add -A && git diff --binary $(git rev-list --max-parents=0 HEAD)",
+                         cwd=self.repo, timeout=120).stdout
 
     def kill(self) -> None:
         self.cli("kill", self.name, check=False, timeout=120)
@@ -233,17 +234,17 @@ def one(task: str, rundir: Path) -> int:
 def restore(repo: Path, files: list[str]) -> None:
     """The tests as the base commit had them, so the evaluation's test patch applies cleanly."""
     for name in files:
-        blob = subprocess.run(["git", "-C", str(repo), "show", f"HEAD:{name}"], capture_output=True, text=True)
+        blob = subprocess.run(["git", "-C", str(repo), "show", f"HEAD:{name}"], capture_output=True)
         target = repo / name
         if blob.returncode:
             target.unlink(missing_ok=True)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(blob.stdout, encoding="utf-8")
+            target.write_bytes(blob.stdout)
 
 
 def parse_report(text: str) -> dict[str, str]:
-    """The outcome of every test pytest reported, keyed by its node id."""
+    """The outcome of every test pytest reported, keyed by the node id it printed."""
     seen = {}
     for line in text.splitlines():
         match = STATUS.match(line.strip())
@@ -252,9 +253,30 @@ def parse_report(text: str) -> dict[str, str]:
     return seen
 
 
+def outcome_for(name: str, seen: dict[str, str]) -> str:
+    """A summary line may append " - message" to the id, so fall back to that prefix."""
+    if name in seen:
+        return seen[name]
+    for key, status in seen.items():
+        if key.startswith(name + " - "):
+            return status
+    return "missing"
+
+
+def editable_roots(venv: Path, repo: Path, source: Path) -> list[str]:
+    """The repo paths that shadow a cached checkout's editable install."""
+    roots = set()
+    for file in (venv / "lib" / "python3.9" / "site-packages").glob("__editable__*"):
+        for path in re.findall(r"/[^\s'\"]+", file.read_text(errors="ignore")):
+            if path.startswith(str(source)):
+                roots.add(str(repo / Path(path).relative_to(source)))
+    return sorted(roots)
+
+
 def grade(task: str, rundir: Path, row: dict, test_timeout: int = TIMEOUT_S) -> dict:
     """Apply the model patch, then the dataset's test patch, and run the dataset's tests."""
-    repo, venv = rundir / "grade", prepared(task)[1]
+    source, venv = prepared(task)
+    repo = rundir / "grade"
     if repo.exists():
         shutil.rmtree(repo)
     unpack_base(task, repo)
@@ -274,7 +296,8 @@ def grade(task: str, rundir: Path, row: dict, test_timeout: int = TIMEOUT_S) -> 
         return {"status": "invalid", "reason": "the test patch did not apply"}
     f2p = json.loads(row["FAIL_TO_PASS"])
     p2p = json.loads(row["PASS_TO_PASS"])
-    env = dict(os.environ, PYTHONPATH=str(repo), PATH=f"{venv}/bin:" + os.environ.get("PATH", ""))
+    pythonpath = os.pathsep.join([str(repo), *editable_roots(venv, repo, source)])
+    env = dict(os.environ, PYTHONPATH=pythonpath, PATH=f"{venv}/bin:" + os.environ.get("PATH", ""))
     files = sorted({name.split("::")[0] for name in f2p + p2p})   # node ids with spaces are not valid argv
     try:
         run = subprocess.run([str(venv / "bin" / "python"), "-m", "pytest", "-rA", "-p", "no:cacheprovider",
@@ -287,7 +310,7 @@ def grade(task: str, rundir: Path, row: dict, test_timeout: int = TIMEOUT_S) -> 
         return {"status": "invalid", "reason": f"the tests did not finish in {test_timeout}s"}
     (rundir / "tests.log").write_text(log, encoding="utf-8")
     seen = parse_report(log)
-    detail = {name: seen.get(name, "missing") for name in f2p + p2p}
+    detail = {name: outcome_for(name, seen) for name in f2p + p2p}
     failed_f2p = [n for n in f2p if detail[n] != "PASSED"]
     failed_p2p = [n for n in p2p if detail[n] != "PASSED"]
     if not applied:
@@ -311,7 +334,7 @@ def trial(task: str, rundir: Path, row: dict, dry: bool, sandbox: str | None,
     write_json(rundir / "spec.json", {"instance_id": task, "repo": row["repo"], "base_commit": row["base_commit"],
                                      "FAIL_TO_PASS": json.loads(row["FAIL_TO_PASS"]),
                                      "PASS_TO_PASS": json.loads(row["PASS_TO_PASS"])})
-    guest = None
+    guest, outcome = None, None
     if dry:
         repo = rundir / "repo"
         unpack_base(task, repo)
@@ -328,11 +351,23 @@ def trial(task: str, rundir: Path, row: dict, dry: bool, sandbox: str | None,
         env = dict(os.environ, HOST_FREEHAND_HOME=str(Path(os.environ.get("FREEHAND_HOME")
                                                           or Path.home() / ".freehand").resolve()))
         cmd = [sys.executable, str(Path(__file__).resolve()), "--one", task, str(rundir)]
-        p = subprocess.run(cmd, cwd=rundir / "repo", env=env, capture_output=True, text=True, timeout=TIMEOUT_S)
-        (rundir / "session.log").write_text((p.stdout or "") + (p.stderr or ""), encoding="utf-8")
-        patch = guest.model_patch() if guest else model_patch(rundir / "repo")
-        (rundir / "model.patch").write_text(patch, encoding="utf-8")
-    outcome = grade(task, rundir, row, test_timeout)
+        try:
+            p = subprocess.run(cmd, cwd=rundir / "repo", env=env, capture_output=True, text=True,
+                               timeout=TIMEOUT_S)
+            (rundir / "session.log").write_text((p.stdout or "") + (p.stderr or ""), encoding="utf-8")
+        except subprocess.TimeoutExpired as exc:
+            (rundir / "session.log").write_text(str(exc.stdout or "") + str(exc.stderr or ""), encoding="utf-8")
+            outcome = {"status": "invalid", "reason": f"the model session did not finish in {TIMEOUT_S}s"}
+        meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
+        if outcome is None and (meta.get("auth_route") != "chatgpt"
+                                or meta.get("status") not in (None, "done", "stopped_max_cost")):
+            reason = meta.get("summary") or meta.get("status") or "no result"
+            outcome = {"status": "invalid", "reason": f"the session failed: {reason}"}
+        if outcome is None:
+            patch = guest.model_patch() if guest else model_patch(rundir / "repo")
+            (rundir / "model.patch").write_text(patch, encoding="utf-8")
+    if outcome is None:
+        outcome = grade(task, rundir, row, test_timeout)
     meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
     outcome.update({"task": task, "repo": row["repo"], "cost_usd": meta.get("cost_usd"),
                     "tool_calls": meta.get("tool_calls"), "elapsed_s": meta.get("elapsed_s"),
@@ -342,9 +377,10 @@ def trial(task: str, rundir: Path, row: dict, dry: bool, sandbox: str | None,
 
 
 def model_patch(repo: Path) -> str:
-    """Every tracked and untracked change the session left, as one patch."""
+    """Every tracked and untracked change the session left, committed or not, as one patch."""
     git(repo, "add", "-A")
-    return git(repo, "diff", "--cached", "--binary")
+    base = git(repo, "rev-list", "--max-parents=0", "HEAD").split()[0]
+    return git(repo, "diff", "--binary", base)
 
 
 def main(argv=None) -> int:
@@ -388,7 +424,7 @@ def main(argv=None) -> int:
     finally:
         write_json(root / "results.json", {"outcomes": outcomes, "estimated_cost_usd": round(spent, 6)})
         if sandbox and not args.keep_sandbox:
-            Maritime(sandbox, args.ids[0]).kill()
+            Maritime(sandbox, args.ids[0] if args.ids else "cleanup").kill()
     passed = sum(1 for o in outcomes if o["status"] == "pass")
     print(f"{passed}/{len(outcomes)} passed, estimated cost {spent:.4f} USD -> {root}")
     return 0

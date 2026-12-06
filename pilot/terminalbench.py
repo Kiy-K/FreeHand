@@ -110,7 +110,7 @@ def toml_scalars(text: str) -> dict[tuple[str, str], str]:
 def spec(task_dir: Path) -> dict:
     data = toml_scalars((task_dir / "task.toml").read_text(encoding="utf-8"))
 
-    def get(section: str, key: str, default: str) -> str:
+    def get(section: str, key: str, default: str | int) -> str | int:
         value = data.get((section, key))
         return default if value is None else value
 
@@ -165,12 +165,15 @@ def upload_tests(m: Modal, tests: Path) -> None:
 
 
 def verify(m: Modal, workdir: str, timeout: float) -> dict:
-    """The task's own verifier, inside the sandbox: the reward is what /logs says."""
+    """The task's own verifier, inside the sandbox: only a reward written by this run counts."""
+    m.exec("mkdir -p /logs/verifier && if [ -e /logs/verifier/reward.txt ]; then "
+           "mv /logs/verifier/reward.txt /logs/verifier/reward.previous; fi", timeout=60)
     try:
         p = m.exec("bash /tests/test.sh", cwd=workdir, timeout=int(timeout))
         log = (p.stdout or "") + (p.stderr or "")
     except subprocess.TimeoutExpired as exc:
-        log = str(exc.stdout or "") + str(exc.stderr or "")
+        return {"reward": "", "status": "invalid", "reason": f"the verifier did not finish in {timeout}s",
+                "verifier_log_tail": (str(exc.stdout or "") + str(exc.stderr or ""))[-2000:]}
     reward = m.exec("cat /logs/verifier/reward.txt", timeout=60).stdout.strip()
     return {"reward": reward, "status": "pass" if reward == "1" else ("fail" if reward == "0" else "invalid"),
             "verifier_log_tail": log[-2000:]}
@@ -228,13 +231,12 @@ def trial(task: str, rundir: Path, dry: bool, keep: bool) -> dict:
     write_json(rundir / "task.json", {"task": task, "workdir": workdir, **settings})
     m = Modal.create(settings["image"], workdir, settings["cpus"], settings["memory"])
     try:
-        upload_tests(m, task_dir / "tests")
+        outcome: dict | None = None
         if dry:
             solve = task_dir / "solution" / "solve.sh"
             if solve.is_file():
-                m.write(solve, "/tmp/solve.sh")
-                m.exec("bash /tmp/solve.sh", timeout=1800)
-            outcome = verify(m, workdir, settings["verifier_timeout"])
+                m.write(solve, "/root/solve.sh")
+                m.exec("bash /root/solve.sh", timeout=1800)
         else:
             home = (rundir / "home").resolve()
             home.mkdir(parents=True, exist_ok=True)
@@ -244,10 +246,22 @@ def trial(task: str, rundir: Path, dry: bool, keep: bool) -> dict:
             write_json(rundir / "run.json", run)
             host_home = Path(os.environ.get("FREEHAND_HOME") or Path.home() / ".freehand").resolve()
             limit = TIMEOUT_S + settings["agent_timeout"]
-            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--one", task, str(rundir)],
-                                  cwd=task_dir, env=dict(os.environ, HOST_FREEHAND_HOME=str(host_home)),
-                                  capture_output=True, text=True, timeout=limit)
-            (rundir / "session.log").write_text((proc.stdout or "") + (proc.stderr or ""), encoding="utf-8")
+            cmd = [sys.executable, str(Path(__file__).resolve()), "--one", task, str(rundir)]
+            try:
+                proc = subprocess.run(cmd, cwd=task_dir, env=dict(os.environ, HOST_FREEHAND_HOME=str(host_home)),
+                                      capture_output=True, text=True, timeout=limit)
+                (rundir / "session.log").write_text((proc.stdout or "") + (proc.stderr or ""), encoding="utf-8")
+            except subprocess.TimeoutExpired as exc:
+                (rundir / "session.log").write_text(str(exc.stdout or "") + str(exc.stderr or ""),
+                                                     encoding="utf-8")
+                outcome = {"status": "invalid", "reason": f"the model session did not finish in {limit:.0f}s"}
+            meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
+            if outcome is None and (meta.get("auth_route") != "chatgpt"
+                                    or meta.get("status") not in (None, "done", "stopped_max_cost")):
+                reason = meta.get("summary") or meta.get("status") or "no result"
+                outcome = {"status": "invalid", "reason": f"the session failed: {reason}"}
+        if outcome is None:
+            upload_tests(m, task_dir / "tests")
             outcome = verify(m, workdir, settings["verifier_timeout"])
         meta = read_json(rundir / "meta.json") if (rundir / "meta.json").is_file() else {}
         outcome.update({"task": task, "cost_usd": meta.get("cost_usd"), "tool_calls": meta.get("tool_calls"),

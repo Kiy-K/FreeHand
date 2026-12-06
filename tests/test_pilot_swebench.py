@@ -28,11 +28,19 @@ def test_parse_report_reads_every_outcome():
     ])
     assert swebench.parse_report(text) == {
         "test_a.py::test_one": "PASSED",
-        "test_a.py::test_two": "FAILED",
+        "test_a.py::test_two - AssertionError: boom": "FAILED",
         "test_a.py::test_three": "ERROR",
         "test_a.py::test_four[param with space]": "PASSED",
         "test_a.py::test_five": "SKIPPED",
     }
+
+
+def test_outcome_for_resolves_an_id_with_a_message_suffix():
+    seen = {"test_a.py::test_x[param - with dash] - AssertionError": "FAILED",
+            "test_a.py::test_y": "PASSED"}
+    assert swebench.outcome_for("test_a.py::test_x[param - with dash]", seen) == "FAILED"
+    assert swebench.outcome_for("test_a.py::test_y", seen) == "PASSED"
+    assert swebench.outcome_for("test_a.py::test_z", seen) == "missing"
 
 
 def test_parse_report_ignores_prose():
