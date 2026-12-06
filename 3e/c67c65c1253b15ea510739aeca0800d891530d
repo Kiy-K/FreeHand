@@ -1,0 +1,26 @@
+pilot/swebench.py
+  s_274a220c920fc8::t_f97b11404e86a2 337,354-370,427
+  s_274a220c920fc8::t_902383b020e6a4 51,180-181,237,243,247,256-275,278-279,299-300,313,380,382-383
+pilot/terminalbench.py
+  s_274a220c920fc8::t_4ef6792c1feb6c 113,234,238-239
+  s_274a220c920fc8::t_322268bc8308f7 168-170,175-176,249-264
+tests/test_pilot_swebench.py
+  s_274a220c920fc8::t_dc1f0a1db2b14d 31,38-43
+  s_274a220c920fc8::t_0e64bb9f3aad36 44-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3ec67c65c1253b15ea510739aeca0800d891530d",
+  "prompts": {},
+  "sessions": {
+    "s_274a220c920fc8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a24a3c-9099-73cd-ac5a-55e343d1f854",
+        "model": "subq-savant-1.4-free"
+      },
+      "human_author": "Kiy-K <tannguyenkhoitruong@gmail.com>"
+    }
+  }
+}
