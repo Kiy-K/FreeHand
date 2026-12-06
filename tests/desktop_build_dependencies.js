@@ -1,5 +1,7 @@
 // Exercise the builder's actual glob consumers: a security override must not silently change packaged files.
 const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
 const path = require("node:path");
 const { createRequire } = require("node:module");
 const root = path.resolve(__dirname, "..", "desktop");
@@ -8,10 +10,11 @@ const builderRequire = createRequire(desktopRequire.resolve("app-builder-lib"));
 const universalRequire = createRequire(builderRequire.resolve("@electron/universal"));
 const { FileMatcher } = builderRequire("./fileMatcher");
 const config = desktopRequire("./package.json");
+const { files: packagedFiles, extraResources } = config.build.fileOptions;
 
-const files = new FileMatcher(root, "/unused-output", (value) => value, config.build.files).createFilter();
+const files = new FileMatcher(root, "/unused-output", (value) => value, packagedFiles).createFilter();
 const stat = { isDirectory: () => false };
-for (const name of config.build.files) {
+for (const name of packagedFiles) {
   assert.equal(files(path.join(root, name), stat), true, `Missing packaged file: ${name}`);
 }
 for (const name of [".env", "README.md", "package-lock.json", "node_modules/electron/index.js"]) {
@@ -35,7 +38,7 @@ assert.equal(child.status, 0, child.stderr);
 assert.equal(child.stdout, "literal a & b");
 async function validateLinuxPackageMetadata() {
   const { AppInfo } = builderRequire("./appInfo");
-  const FpmTarget = builderRequire("./targets/FpmTarget").default;
+  const FpmTarget = builderRequire("./targets/linux/FpmTarget").default;
   const { validateConfiguration } = builderRequire("./util/config/config");
   await validateConfiguration(config.build);
   const info = { metadata: config, config: config.build };
@@ -53,7 +56,41 @@ async function validateLinuxPackageMetadata() {
     });
   }
 }
-validateLinuxPackageMetadata().then(() => {
+
+function validateUpdaterCompatibility() {
+  const { checkMetadata } = builderRequire("./util/packageMetadata");
+  const { electronUpdaterRequirements } = builderRequire("./util/electronUpdaterCompatibility");
+  const targets = new Map([
+    [{ name: "macOS", buildConfigurationKey: "mac" }, config.build.mac.target],
+    [{ name: "Linux", buildConfigurationKey: "linux" }, config.build.linux.target],
+  ]);
+  const requirements = electronUpdaterRequirements(config.build, targets);
+  assert.ok(requirements.every(target => !target.binaryBlockMap), "Installed v6 clients need JSON block maps");
+  const packagePath = path.join(root, "package.json");
+  checkMetadata(config, config, packagePath, packagePath, root, requirements);
+}
+
+async function validateAsar() {
+  const { createPackage, extractFile, listPackage } = builderRequire("@electron/asar");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "freehand-asar-"));
+  try {
+    const input = path.join(dir, "input");
+    const archive = path.join(dir, "app.asar");
+    await fs.mkdir(input);
+    await fs.writeFile(path.join(input, "main.js"), "fixture\n");
+    await createPackage(input, archive);
+    assert.deepEqual(listPackage(archive), ["/main.js"]);
+    assert.equal(extractFile(archive, "main.js").toString(), "fixture\n");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+assert.deepEqual(extraResources, [{ from: "runtime/freehand", to: "freehand", filter: ["**/*"] }]);
+assert.equal(config.build.mac.sign.hardenedRuntime, true);
+assert.equal(config.build.mac.notarize, true);
+validateUpdaterCompatibility();
+Promise.all([validateLinuxPackageMetadata(), validateAsar()]).then(() => {
   console.log("Desktop build dependency contracts passed.");
 }).catch((error) => {
   console.error(error);

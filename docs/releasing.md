@@ -33,6 +33,12 @@ are a separate, optional nightly workflow and are not release gates.
 
 Use Node 22.12 or later, as required by the current Electron toolchain.
 
+Electron Builder is pinned to `27.0.0-alpha.16` because the current v26 release still pulls in `glob` affected by
+[GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g). Revisit the prerelease pin when
+a stable release clears the audit. The v27 configuration nests file selection under `fileOptions` and signing
+under `mac.sign`; `mac.notarize` is still separate. Keep `electronUpdaterCompatibility: ">=6"` so the builder
+continues to write JSON block maps that installed clients can read.
+
 `desktop/package-lock.json` locks cross-spawn to a patched 7.x release for
 [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m).
 The root `overrides` entry in `desktop/package.json` replaces only affected minimatch 7.x–11.0.0 dependencies with

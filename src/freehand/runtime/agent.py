@@ -702,8 +702,9 @@ class Agent:
     # Session metadata can retain an older version after an upgrade.
     user_agent = f"freehand/{VERSION}"
 
-    def __init__(self, root: Path = H) -> None:
+    def __init__(self, root: Path = H, *, chatgpt_store: _auth.Store | None = None) -> None:
         self.h = root
+        self._chatgpt_store = chatgpt_store
         self.log_dir = root / "log"
         self.state_dir = root / ".state"
         self.out_dir = self.log_dir / "outputs"
@@ -750,6 +751,7 @@ class Agent:
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
+        self.bash_invocation: Callable[[str, int], tuple[list[str], dict[str, str]]] | None = None
         self.log_to_stderr = True
         self.login_hint = "`freehand login`"          # how the person signs in again where they are (ui: /login)
         try:
@@ -1096,7 +1098,8 @@ class Agent:
         if mode == "google":
             return _auth.google_token(force_refresh), "google"
         if plan_signs(self.cfg):
-            return _auth.Store().access_token(force_refresh), "chatgpt"
+            store = self._chatgpt_store or _auth.Store()
+            return store.access_token(force_refresh), "chatgpt"
         if mode in ("auto", "api_key"):
             key = _providers.api_key(self.cfg.get("api_key_env") or self.provider.api_key_env)
             if key:
@@ -1502,18 +1505,21 @@ class Agent:
         cwd = self.cfg.get("workdir") or "/app"
         Path(cwd).mkdir(parents=True, exist_ok=True)
         outfile = self.out_path(k)
-        env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
-        env["FREEHAND_SESSION"] = str(self.h)
         if self.pre_bash_hook:
             blocked = self.pre_bash_hook(cmd)
             if blocked:
                 return f"bash: blocked by hook: {blocked}"
         t1 = now()
-        shell = shutil.which("bash") or shutil.which("sh") or "bash"
+        if self.bash_invocation:
+            argv, env = self.bash_invocation(cmd, timeout)
+        else:
+            shell = shutil.which("bash") or shutil.which("sh") or "bash"
+            argv = [shell, "-lc", cmd]
+            env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
+            env["FREEHAND_SESSION"] = str(self.h)
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
-            argv = [shell, "-lc", cmd]
             p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, start_new_session=True, env=env)
             with self._cancel_lock:

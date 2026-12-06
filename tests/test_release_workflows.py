@@ -157,6 +157,8 @@ def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload()
     assert "contents: write" not in package and "GH_TOKEN" not in package
     assert "npm run test:updates" in package
     assert "forceCodeSigning=true" in package and "stapler validate" in package
+    assert "--config.mac.sign.identity=-" in package and "--config.mac.sign.hardenedRuntime=false" in package
+    assert "--config.mac.notarize=false" in package
     assert "freehandUpdateChannel" in package and "freehandMacSigned" in package
     assert "options: [preview, stable]" in source and "default: preview" in source
     assert "group: desktop-release" in source and "cancel-in-progress: false" in source

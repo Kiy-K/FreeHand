@@ -18,24 +18,36 @@
   },
   "devDependencies": {
     "electron": "^45.0.0",
-    "electron-builder": "^26.0.0",
+    "electron-builder": "27.0.0-alpha.16",
     "js-yaml": "^4.3.2"
   },
   "build": {
     "appId": "com.microsoft.freehand",
-    "files": [
-      "main.js",
-      "preload.js",
-      "package.json",
-      "build/icon.png",
-      "recovery.js",
-      "notice.js",
-      "notice.html",
-      "notice-preload.js",
-      "notice-sound.js",
-      "build/icon-mac.png",
-      "updates.js"
-    ],
+    "electronUpdaterCompatibility": ">=6",
+    "fileOptions": {
+      "files": [
+        "main.js",
+        "preload.js",
+        "package.json",
+        "build/icon.png",
+        "recovery.js",
+        "notice.js",
+        "notice.html",
+        "notice-preload.js",
+        "notice-sound.js",
+        "build/icon-mac.png",
+        "updates.js"
+      ],
+      "extraResources": [
+        {
+          "from": "runtime/freehand",
+          "to": "freehand",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ]
+    },
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [
@@ -43,9 +55,11 @@
         "zip"
       ],
       "icon": "build/icon-mac.png",
-      "hardenedRuntime": true,
       "notarize": true,
-      "entitlements": "build/entitlements.mac.plist"
+      "sign": {
+        "hardenedRuntime": true,
+        "entitlements": "build/entitlements.mac.plist"
+      }
     },
     "linux": {
       "icon": "build/icon.png",
@@ -57,15 +71,6 @@
         "rpm"
       ]
     },
-    "extraResources": [
-      {
-        "from": "runtime/freehand",
-        "to": "freehand",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
     "publish": [
       {
         "provider": "github",
