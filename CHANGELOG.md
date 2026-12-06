@@ -6,7 +6,40 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- On the new-session page the model picker groups the other connections' models under their connection
+  names; picking one makes that connection the default and uses the model for the new conversation, as Settings'
+  "Make default" does. Existing conversations keep their own connection's picker. In the browser's model pickers,
+  typing a model's full ID now highlights that model instead of the first match (#46).
+- A connection can keep its own model list: in Settings → Models, tick the models to offer (discovered names plus
+  ones typed by hand) and save. The composer's picker and the terminal's `/model` then offer exactly that list
+  without asking the service; removing it goes back to live discovery (#93).
+- Amazon Bedrock is a service preset: `freehand login bedrock` reaches Claude and `freehand login bedrock-openai`
+  reaches Bedrock's OpenAI-compatible models (such as gpt-oss) with one Bedrock API key, in the region asked for at
+  sign-in (`--region`, or `AWS_REGION`). The browser's Models settings ask for the region too.
+- Azure is a service preset: `freehand login azure` reaches Azure OpenAI (Responses) and `freehand login
+  azure-claude` reaches Claude in Microsoft Foundry, each with an API key, the resource's name (`--resource`) and
+  the deployment the model is called by (`--deployment`), also asked for in the browser's Models settings.
+- Google Vertex AI is a service preset: `freehand login vertex` reaches Gemini and `freehand login vertex-claude`
+  reaches Claude in the project named (`--project`, or `GOOGLE_CLOUD_PROJECT`), signed with the Google Cloud sign-in
+  (`gcloud auth application-default login`) instead of a key. It needs the optional `freehand-ai[vertex]`.
+
+### Changed
+- Reasoning effort offers only the levels a model takes at its service, as the models.dev catalog lists them:
+  three for Kimi K3 or GLM-5.3, Off and On for a model that can only turn thinking on or off, none for one whose
+  effort is fixed. Models it does not list keep every level. A model that does not take the effort set gets the
+  nearest level, and Freehand says so. Off (`--effort none`) turns thinking off where the model allows it.
+- Go anywhere (⌘K) shows, under a session's title, the line of the conversation a search found, with the words
+  marked, so sessions with similar titles can be told apart.
+- The sidebar's search marks the words found in a session's matching line and keeps them in view in a long line,
+  instead of leaving them behind the ellipsis.
+
 ### Fixed
+- MiniMax-M3.1-Flash gets the reasoning effort chosen instead of always thinking at the service's default (max).
+- GLM-5.4 and GLM-5.2 (Z.ai, Zhipu) get the reasoning effort chosen, as GLM-5.3 already did, instead of always
+  thinking at the service's default.
+- The browser's @ file suggestions list and find files with non-ASCII, quote or backslash characters by their real
+  names instead of Git's escaped form.
 - WebSocket HTTP proxy tunnels bracket IPv6 destination addresses correctly in CONNECT requests.
 - MCP ignores non-object JSON diagnostics on standard output while continuing to read valid protocol replies.
 - MCP tool discovery reports cyclic or incomplete pagination instead of returning duplicate or truncated tool lists.
@@ -19,6 +52,11 @@ All notable changes to Freehand are recorded here. The format follows
 - Saving a session image preserves existing attachments when earlier image files have been removed.
 - Git file completion preserves filenames containing quotes, backslashes, tabs, and newlines.
 - MCP HTTP calls return completed results and errors without waiting for an event stream to close.
+- Headless runs (`freehand -p`, also with `-c` and `--resume`) expand slash commands that are messages
+  (your own, the project's in a trusted folder, skills, `/init`, `/review`) as the terminal and web interfaces
+  do, instead of sending the model the literal `/name` (#120).
+- A hook that starts a background process is no longer treated as timed out: such a `pre_bash` hook no longer refuses
+  the command, and other hooks no longer hold up the session for their timeout (#151).
 
 ## [0.1.2] - 2026-12-04
 
