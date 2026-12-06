@@ -298,10 +298,11 @@ class Controller:
                 "elsewhere": bool(self.elsewhere and not self.busy),
                 "pinned": bool(info.get("pinned")), "archived": bool(info.get("archived")),
                 "model": cfg.get("model"), "reasoning_effort": cfg.get("reasoning_effort"),
+                "efforts": session.model_efforts(cfg, self.pending.get("model") or cfg.get("model")),
                 "compaction": cfg.get("compaction"), "progress_updates": cfg.get("progress_updates") is True,
                 "next_question": cfg.get("next_question") is True, "suggestion_turn": self.suggestion_turn,
                 "provider": cfg.get("provider") or "openai-responses", "models_scope": ui.models_scope(cfg),
-                "account": self.account(),
+                "account": self.account(), "service": ui.service_text(cfg, str(m.get("auth") or "")),
                 "context_tokens": m.get("last_context_tokens") or 0, "context_window": cfg.get("context_window"),
                 "context_share": ui.context_share(self.agent), "cost": ui.cost_text(self.agent, long=False),
                 "model_calls": m.get("model_calls", 0),
@@ -647,7 +648,9 @@ class Controller:
     def apply_pending(self) -> str | None:
         """The model or effort chosen while the turn ran, set now that it is over (what could not be, said)."""
         pending, self.pending = self.pending, {}
-        for key, value in pending.items():
+        for key, value in sorted(pending.items(), key=lambda kv: kv[0] != "model"):    # the effort is the model's
+            if key == "reasoning_effort":
+                value = session.fit_effort(value, session.model_efforts(self.agent.cfg))
             try:
                 self.configure(key, value)
             except ControlError as exc:
@@ -756,8 +759,7 @@ class Controller:
 
     def save_messages(self, records: list[dict[str, Any]]) -> None:
         """messages.json, as the terminal interface keeps it: what a rewind and an undo go back to."""
-        (self.dir / "messages.json").write_text(json.dumps(records, ensure_ascii=False, indent=1) + "\n",
-                                                encoding="utf-8")
+        session._atomic_write_json(self.dir / "messages.json", records)
 
     def interrupt(self) -> None:
         with self.lock:
@@ -1005,10 +1007,10 @@ class Controller:
             with open(d / "log" / "journal.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"ts": round(time.time(), 3), "turn": self.agent.meta.get("turn", 0),
                                     "kind": "rewind", "users": n + 1}) + "\n")
-        (d / "messages.json").write_text(json.dumps(kept, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        session._atomic_write_json(d / "messages.json", kept)
         (d / ".state").mkdir(exist_ok=True)
         meta = {**self.agent.meta, "status": "idle", "finish_summary": None}
-        (d / ".state" / "meta.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
+        session._atomic_write_json(d / ".state" / "meta.json", meta)
         copy = Agent(d)                                    # writes the transcript with its hash and last good copy
         copy.log_to_stderr = False
         copy.start()
@@ -1055,8 +1057,12 @@ class Controller:
     def configure(self, key: str, value: Any) -> None:
         """The model or the reasoning effort of this session (and, like /model, of new ones). Chosen while the model
         works, it is set when the turn is over: a turn does not change model halfway."""
-        if key == "reasoning_effort" and value not in ui.EFFORTS:
-            raise ControlError(f"The effort is one of {', '.join(ui.EFFORTS)}.")
+        if key == "reasoning_effort":
+            model = self.pending.get("model") or self.agent.cfg.get("model")
+            offered = session.model_efforts(self.agent.cfg, model)
+            if value not in offered:
+                raise ControlError(f"{model} takes the effort {ui.efforts_text(offered)}." if offered
+                                   else f"The reasoning effort of {model} cannot be set.")
         if key in ("progress_updates", "next_question"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
@@ -1086,7 +1092,7 @@ class Controller:
             changes.update(session.model_changes(self.agent.cfg, value))
         cfg = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
         cfg.update(changes)
-        (self.dir / "config.json").write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")
+        session._atomic_write_json(self.dir / "config.json", cfg)
         self.agent.cfg.update(changes)
         if key == "progress_updates":
             self.agent.load_prompt()
