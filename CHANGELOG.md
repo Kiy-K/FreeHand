@@ -6,6 +6,13 @@ All notable changes to Freehand are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Undo and rewind no longer overwrite changes you made after the agent's turn. They take back only the lines the
+  agent changed and keep yours, also when you edited a file between two of the turns being rewound (#197). Where you
+  changed the same lines, nothing is restored until you choose **Revert anyway**, and **Put them back** (the next
+  `/undo` in the terminal) restores your version afterwards. The terminal now records each turn's end as the browser
+  does, so it gets the same protection.
+
 ## [0.1.3] - 2026-12-06
 
 ### Added

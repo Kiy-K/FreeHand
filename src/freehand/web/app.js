@@ -4980,7 +4980,7 @@ function confirmRewind(id, n) {
     files.type = "checkbox";
     files.name = "revert-files";
     files.checked = true;
-    let desiredFiles = true, loading = true;
+    let desiredFiles = true, loading = true, conflicts = 0;
     label.append(files, el("span", "", "Revert file changes"));
     const listing = el("div", "rewind-files");
     const status = el("p", "rewind-status", "Loading changes…");
@@ -5000,7 +5000,9 @@ function confirmRewind(id, n) {
     const active = () => box.open && form.isConnected && view.session === id;
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!confirm.disabled && active()) done(files.checked && !files.disabled ? "both" : "conversation");
+      const revert = files.checked && !files.disabled;
+      if (confirm.disabled || !active()) return;
+      done({ what: revert ? "both" : "conversation", force: revert && conflicts > 0 });
     });
     box.onkeydown = (event) => {
       if (event.key === "Enter" && event.target === box && !composing(event)) {
@@ -5008,10 +5010,17 @@ function confirmRewind(id, n) {
         if (!confirm.disabled) form.requestSubmit();
       }
     };
+    // Overwriting someone else's change to the same lines is a separate, named choice.
+    const relabel = () => {
+      confirm.firstChild.textContent = conflicts && files.checked && !files.disabled ? "Revert anyway" : "Confirm";
+      confirm.classList.toggle("danger", Boolean(conflicts && files.checked && !files.disabled));
+    };
+    relabel();
     files.addEventListener("change", () => {
       desiredFiles = files.checked;
       listing.classList.toggle("not-restoring", !files.checked);
       confirm.disabled = loading && desiredFiles;
+      relabel();
     });
     const load = async () => {
       status.textContent = "Loading changes…";
@@ -5031,6 +5040,8 @@ function confirmRewind(id, n) {
           const name = el("span", "file-name", file.path);
           name.title = file.path;
           row.append(mark, name);
+          if (file.conflict) row.append(el("span", "rewind-conflict", "Overwrites your changes"));
+          else if (file.kept) row.append(el("span", "rewind-kept", "Keeps your changes"));
           if (file.status === "A") row.append(el("span", "removed", "Delete"));
           else if (file.status === "D") row.append(el("span", "added", "Restore"));
           else if (file.binary) row.append(el("span", "", "Restore"));
@@ -5040,7 +5051,12 @@ function confirmRewind(id, n) {
         files.disabled = Boolean(data.off) || !data.files.length;
         files.checked = desiredFiles && !files.disabled;
         listing.classList.toggle("not-restoring", !files.checked);
-        status.textContent = data.off || (data.partial
+        conflicts = data.files.filter((file) => file.conflict).length;
+        relabel();
+        status.textContent = data.off || (conflicts
+          ? `${plural(conflicts, "file")} also changed after the agent edited ${conflicts > 1 ? "them" : "it"}, in the `
+            + "same places. Reverting replaces those changes; you can put them back afterwards."
+          : data.partial
           ? "Some file changes may not be listed. Files are checked again when you confirm."
           : data.files.length ? (data.legacy ? "Files are checked again when you confirm." : "")
             : "No file changes to revert.");
@@ -5093,9 +5109,9 @@ const rewind = guard(async (n, text) => {
     return;
   }
   notice("");
-  const what = await confirmRewind(id, n);
-  if (!what || !current()) return;
-  const done = await api(`/api/sessions/${id}/rewind`, { n, what });
+  const choice = await confirmRewind(id, n);
+  if (!choice || !current()) return;
+  const done = await api(`/api/sessions/${id}/rewind`, { n, what: choice.what, force: choice.force });
   if (!current()) return;
   if (done.conversation) drawHistory(done.history);
   setState(done.state);
@@ -5103,10 +5119,25 @@ const rewind = guard(async (n, text) => {
   if (done.pictures && done.pictures.length) await attachStored(done.pictures);   // its images, back with it
   if (!current()) return;
   keepDraft();
-  toast(done.conversation ? "rewound" : `${plural(done.files, "file")} restored`);
+  const overwritten = done.overwritten || [];
+  toast(overwritten.length ? `rewound; your changes to ${plural(overwritten.length, "file")} were replaced`
+    : done.conversation ? "rewound" : `${plural(done.files, "file")} restored`,
+  overwritten.length ? ["Put them back", putBack(id)] : null);
   refreshChanged();
   loadOverview().catch(() => {});
 }, true);
+
+// What a forced rewind replaced, back as the person had it.
+function putBack(id) {
+  return async () => {
+    try {
+      const done = await api(`/api/sessions/${id}/put-back`, {});
+      if (view.session === id) setState(done.state);
+      toast(`${plural(done.files.length, "file")} put back`);
+      refreshChanged();
+    } catch (error) { toast(error.message); }
+  };
+}
 
 // "Try again": the conversation back to before the person's message *n*, and *text* sent in its place with the
 // message's images. Not sent, the words and images go to the input.

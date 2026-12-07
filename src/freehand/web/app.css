@@ -774,12 +774,15 @@ dialog.rewind-dialog { width: min(580px, calc(100vw - 32px)); padding: 22px 24px
 .rewind-file-icon svg { display: block; width: 16px; height: 18px; }
 .rewind-file .added { color: var(--ok); white-space: nowrap; }
 .rewind-file .removed { color: var(--red); white-space: nowrap; }
+.rewind-file .rewind-kept, .rewind-file .rewind-conflict { font-size: 12px; white-space: nowrap; color: var(--muted); }
+.rewind-file .rewind-conflict { color: var(--red); }
 .rewind-dialog form > .rewind-status { font-size: 12.5px; margin: 12px 0 0; }
 .rewind-error-detail { display: block; margin-top: 5px; }
 .rewind-status .btn { margin: 8px 8px 0 0; display: inline-block; }
 .rewind-dialog .row { margin-top: 28px; gap: 12px; }
 .rewind-dialog .btn { padding: 8px 16px; border-radius: 999px; }
 .rewind-dialog .rewind-confirm { background: #3478ed; color: #fff; border-color: transparent; }
+.rewind-dialog .rewind-confirm.danger { background: var(--red); color: #fff; }
 .rewind-confirm kbd { color: inherit; opacity: .65; margin-left: 10px; font-size: 16px; }
 .card { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--hair); }
 .card .what { flex: 1; min-width: 0; }

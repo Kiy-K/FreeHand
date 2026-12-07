@@ -43,7 +43,7 @@ from freehand import (__version__, brand, cli, connections, export, hooks, input
                       usercommands)
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
-from freehand.snapshots import SnapshotError, Snapshots
+from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")      # offered for a model whose levels are not known
@@ -1978,6 +1978,7 @@ class Interactive:
             return False
         ready.wait()
         self.agent.tools_gate = None
+        self.finish_snapshot()
         if self.snaps.disabled and not self.snap_warned:
             self.renderer.notice(self.snaps.disabled, "warn")
             self.snap_warned = True
@@ -2123,7 +2124,12 @@ class Interactive:
         listing = ", ".join(p for _, p in changes[:20]) + (f" and {len(changes) - 20} more" if len(changes) > 20 else "")
         if "code" in what and record:
             try:
-                self.snaps.restore_to(record["commit"])
+                try:
+                    self.snaps.restore_to(record["commit"])
+                except SnapshotConflict as exc:
+                    if not self.overwrite_ok(exc):
+                        return
+                    self.snaps.restore_to(record["commit"], force=True)
             except SnapshotError as exc:
                 self.say(f"The files could not be restored: {exc}", "err")
                 return
@@ -2161,10 +2167,48 @@ class Interactive:
         if self.agent.items:
             self.replay(resumed=False, every=every)
 
+    def finish_snapshot(self) -> None:
+        """The turn's end, as the browser records it: undo and rewind then take back only the turn's own edits."""
+        entries = [] if self.snaps.disabled else self.snaps.entries()
+        if entries and not entries[-1].get("end"):
+            try:
+                self.snaps.finish(entries[-1]["commit"], self.snaps.diff(entries[-1]["commit"], max_chars=0)["to"])
+            except SnapshotError:
+                pass
+
+    def overwrite_ok(self, exc: SnapshotConflict) -> bool:
+        self.say(str(exc), "warn")
+        # No first: Enter by habit must not overwrite the person's own work
+        return self.select("Overwrite those changes too?", [("No, keep my changes", "nothing is restored"),
+                                                           ("Yes, overwrite them", "/undo right after puts them back")],
+                           filterable=False) == 1
+
+    def put_back(self) -> bool:
+        """After a forced rewind: offer the person's overwritten changes back. True when that was the undo."""
+        before, paths = self.snaps.overwritten or ("", [])
+        self.snaps.overwritten = None
+        listing = ", ".join(paths[:20]) + (f" and {len(paths) - 20} more" if len(paths) > 20 else "")
+        if not paths or self.select(f"Put back your changes to {tui.fit(listing, 60)} that the rewind replaced?",
+                                    [("No, undo the last turn instead", ""), ("Yes, put them back", "")],
+                                    filterable=False) != 1:
+            return False
+        try:
+            done = self.snaps.restore_paths(before, paths)
+        except SnapshotError as exc:
+            self.say(f"The files could not be restored: {exc}", "err")
+            return True
+        if done:
+            files = ", ".join(p for _, p in done[:20]) + (f" and {len(done) - 20} more" if len(done) > 20 else "")
+            self.agent.notes.append(f"[harness] the user put back their own changes to these files: {files}.")
+        self.say(f"Put back {len(done)} file{'s' * (len(done) != 1)}.", "dim")
+        return True
+
     def undo(self) -> None:
         self._wait_snapshot()
         if self.snaps.disabled:
             self.say(self.snaps.disabled, "warn")
+            return
+        if self.snaps.overwritten and self.put_back():
             return
         entries = self.snaps.entries()
         if not entries:
@@ -2190,7 +2234,12 @@ class Interactive:
             self.say("Kept.", "dim")
             return
         try:
-            _, done = self.snaps.undo() or (None, [])
+            try:
+                _, done = self.snaps.undo() or (None, [])
+            except SnapshotConflict as exc:
+                if not self.overwrite_ok(exc):
+                    return
+                _, done = self.snaps.undo(force=True) or (None, [])
         except SnapshotError as exc:
             self.say(f"The files could not be restored: {exc}", "err")
             return

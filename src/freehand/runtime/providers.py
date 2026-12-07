@@ -677,6 +677,9 @@ def _chat_effort(effort: Any, host: str, slug: str) -> dict[str, Any]:
     off = eff in ("none", "off")
     if "openrouter.ai" in host:
         return {"reasoning": {"effort": "none" if off else eff}}
+    if host.endswith(".mistral.ai") and slug.startswith("deepseek-v4"):
+        # Hosted DeepSeek takes Mistral's effort field, not the native DeepSeek thinking toggle.
+        return {"reasoning_effort": "none" if off else eff}
     if host.endswith("deepseek.com") or slug.startswith(("deepseek-reasoner", "deepseek-v3.2", "deepseek-v4")):
         if off:
             return {"thinking": {"type": "disabled"}}

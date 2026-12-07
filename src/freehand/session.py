@@ -1039,11 +1039,18 @@ def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
                 continue
             name = meta.get("name") or f.parent.name
             found[name] = {"name": name, "description": " ".join((meta.get("description") or "").split())[:500],
-                           "path": str(f)}
+                           "path": str(f), "model_invocation": _model_invocation(meta.get("disable-model-invocation"))}
     return list(found.values())
 
 
-def context_block(cwd: Path, max_chars: int = 40000, project: bool = True) -> str:
+def _model_invocation(value: str | None) -> bool:
+    """Whether a skill may be offered to the model. `disable-model-invocation: true` (or yes) in a SKILL.md's
+    frontmatter keeps it out of the model's context while leaving it available to the person as a slash command."""
+    return (value or "").strip().lower() not in ("true", "yes", "1")
+
+
+def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
+                  mcp_names: list[str] | None = None) -> str:
     """Environment and instructions, sent once at the start of a session as part of the first message: the person's
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
     folder the person does not trust, whose AGENTS.md and skills are then left out.
@@ -1056,13 +1063,13 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True) -> st
         if len(text) > max_chars:
             text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
         parts.append(f'<{tag} path="{f}">\n{text.strip()}\n</{tag}>')
-    listed = skills(cwd, project)
+    listed = [s for s in skills(cwd, project) if s["model_invocation"]]
     if listed:
         rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "
                      f"file when your task matches its description.\n{rows}\n</skills>")
     from freehand import mcp
-    names = list(mcp.servers(load_settings()))
+    names = list(mcp.servers(load_settings())) if mcp_names is None else mcp_names
     if names:
         parts.append(mcp.note(names, own_command() + " mcp"))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"
